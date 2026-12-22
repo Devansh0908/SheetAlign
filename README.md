@@ -9,6 +9,10 @@
   Drag, auto-trim, crop, block reused paper areas, and pack multi-page PDFs &amp; images to stop wasting paper on any printer.
 </p>
 
+<p align="center">
+  <img src="docs/screenshot-dark.png" alt="SheetAlign dark monochrome workspace" width="900" />
+</p>
+
 ---
 
 ## Why SheetAlign?
@@ -22,7 +26,11 @@ Works universally with **any laser, inkjet, or thermal printer**.
 ## Key Features
 
 - **Exact-millimeter canvas** — Drag, 8-handle resize (with aspect-ratio lock + `Shift` toggle), rotate, lock position, adjust opacity, duplicate, reorder layers, and snap with magnetic alignment guides and toggleable `mm` rulers.
-- **Auto-trim & manual crop** — Automatically strips blank white borders from shipping label PDFs and images (with per-item toggle & sensitivity slider), plus manual `Top / Right / Bottom / Left` millimeter crop controls.
+- **Vector-native PDF export** — Original PDF pages are embedded directly as vectors via `pdf-lib` (`embedPage`) with exact auto-trim & manual crop bounding boxes for infinite barcode/text sharpness and tiny file sizes.
+- **Crisp B&W label mode** — 1-click threshold filter converts slightly gray/anti-aliased labels into pure `#000000` / `#FFFFFF` for razor-sharp laser & thermal barcode scanning.
+- **Multi-select & group alignment** — `Shift+Click` or marquee-drag on empty sheet space to move, align (Left / Center / Right / Top / Middle / Bottom), distribute evenly (Horizontal / Vertical), rotate, lock, duplicate, or delete groups together.
+- **Saved sheet presets & renameable layers** — Reusable presets (*A4 Clean*, *A4 Reused Top Half*, *4×6" Label*, plus your own saved setups), double-click to rename sheets/layers, drag-to-reorder layers, and debounced Undo/Redo (`Ctrl+Z` / `Ctrl+Y`).
+- **Auto-trim padding control** — Customize the safety white buffer (`0–8 mm`) around auto-trimmed borders alongside sensitivity.
 - **Used-area blocker (reuse half-used sheets)** — Draw hatched blocker zones directly on the sheet (or use 1-click `Top Half`, `Bottom Half`, `Left Half`, `Right Half` presets). Blocked zones never print, trigger overlap warnings, and are automatically avoided by **Auto-Pack**.
 - **Multi-page PDF workflow** — Importing a multi-page PDF prompts a placement modal:
   - **Auto-Align Across Sheets** (packs trimmed pages by size & exact page order, creating overflow sheets only when full)

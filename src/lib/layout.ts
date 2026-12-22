@@ -1,4 +1,5 @@
 import {
+  GroupAlignMode,
   SheetConfig,
   SheetItem,
   SnapLine,
@@ -601,4 +602,92 @@ export function packItemsAcrossSheets(
     items: sItems,
     usedZones: sZones,
   }));
+}
+
+/**
+ * Aligns a group of selected items relative to their combined bounding box.
+ */
+export function alignItemsGroup(
+  items: SheetItem[],
+  selectedIds: string[],
+  mode: GroupAlignMode
+): SheetItem[] {
+  const idSet = new Set(selectedIds);
+  const group = items.filter((it) => idSet.has(it.id) && !it.locked);
+  if (group.length < 2) return items;
+
+  const boxes = group.map((it) => ({ item: it, aabb: getItemAABB(it) }));
+  const minX = Math.min(...boxes.map((b) => b.aabb.xMm));
+  const maxX = Math.max(...boxes.map((b) => b.aabb.xMm + b.aabb.widthMm));
+  const minY = Math.min(...boxes.map((b) => b.aabb.yMm));
+  const maxY = Math.max(...boxes.map((b) => b.aabb.yMm + b.aabb.heightMm));
+  const midX = (minX + maxX) / 2;
+  const midY = (minY + maxY) / 2;
+
+  const updates = new Map<string, { xMm: number; yMm: number }>();
+  for (const { item, aabb } of boxes) {
+    let dx = 0;
+    let dy = 0;
+    if (mode === 'left') dx = minX - aabb.xMm;
+    else if (mode === 'right') dx = maxX - (aabb.xMm + aabb.widthMm);
+    else if (mode === 'center-h') dx = midX - (aabb.xMm + aabb.widthMm / 2);
+    else if (mode === 'top') dy = minY - aabb.yMm;
+    else if (mode === 'bottom') dy = maxY - (aabb.yMm + aabb.heightMm);
+    else if (mode === 'center-v') dy = midY - (aabb.yMm + aabb.heightMm / 2);
+    updates.set(item.id, { xMm: round1(item.xMm + dx), yMm: round1(item.yMm + dy) });
+  }
+
+  return items.map((it) => {
+    const u = updates.get(it.id);
+    return u ? { ...it, xMm: u.xMm, yMm: u.yMm } : it;
+  });
+}
+
+/**
+ * Evenly distributes 3+ selected items horizontally or vertically.
+ */
+export function distributeItemsGroup(
+  items: SheetItem[],
+  selectedIds: string[],
+  axis: 'horizontal' | 'vertical'
+): SheetItem[] {
+  const idSet = new Set(selectedIds);
+  const group = items.filter((it) => idSet.has(it.id) && !it.locked);
+  if (group.length < 3) return items;
+
+  const boxes = group
+    .map((it) => ({ item: it, aabb: getItemAABB(it) }))
+    .sort((a, b) =>
+      axis === 'horizontal' ? a.aabb.xMm - b.aabb.xMm : a.aabb.yMm - b.aabb.yMm
+    );
+
+  const updates = new Map<string, { xMm: number; yMm: number }>();
+  if (axis === 'horizontal') {
+    const start = boxes[0].aabb.xMm;
+    const end = boxes[boxes.length - 1].aabb.xMm + boxes[boxes.length - 1].aabb.widthMm;
+    const totalW = boxes.reduce((s, b) => s + b.aabb.widthMm, 0);
+    const gap = (end - start - totalW) / (boxes.length - 1);
+    let cursor = start;
+    for (const { item, aabb } of boxes) {
+      const dx = cursor - aabb.xMm;
+      updates.set(item.id, { xMm: round1(item.xMm + dx), yMm: item.yMm });
+      cursor += aabb.widthMm + gap;
+    }
+  } else {
+    const start = boxes[0].aabb.yMm;
+    const end = boxes[boxes.length - 1].aabb.yMm + boxes[boxes.length - 1].aabb.heightMm;
+    const totalH = boxes.reduce((s, b) => s + b.aabb.heightMm, 0);
+    const gap = (end - start - totalH) / (boxes.length - 1);
+    let cursor = start;
+    for (const { item, aabb } of boxes) {
+      const dy = cursor - aabb.yMm;
+      updates.set(item.id, { xMm: item.xMm, yMm: round1(item.yMm + dy) });
+      cursor += aabb.heightMm + gap;
+    }
+  }
+
+  return items.map((it) => {
+    const u = updates.get(it.id);
+    return u ? { ...it, xMm: u.xMm, yMm: u.yMm } : it;
+  });
 }

@@ -1,4 +1,4 @@
-import { CropInsets, Orientation, PaperPresetId, SheetItem } from '../types';
+import { CropInsets, Orientation, PaperPresetId, Selection, SheetItem } from '../types';
 
 export const MM_TO_PT = 72 / 25.4; // 2.834645669291339
 export const PT_TO_MM = 25.4 / 72; // 0.35277777777777775
@@ -87,6 +87,9 @@ export function rectsOverlap(a: RectMm, b: RectMm, eps = 0.05): boolean {
 
 export function getActiveDataUrl(item: SheetItem): string {
   if (!item.media) return '';
+  if (item.bwMode && item.media.bwDataUrl) {
+    return item.media.bwDataUrl;
+  }
   return item.autoTrim && item.media.trimmedDataUrl
     ? item.media.trimmedDataUrl
     : item.media.rawDataUrl;
@@ -114,9 +117,6 @@ export function hasCrop(crop?: CropInsets): boolean {
   return crop.topMm > 0.01 || crop.rightMm > 0.01 || crop.bottomMm > 0.01 || crop.leftMm > 0.01;
 }
 
-/**
- * Returns CSS clip-path inset percentage for visual manual cropping.
- */
 export function getCropClipPath(item: SheetItem): string | undefined {
   if (!hasCrop(item.crop)) return undefined;
   const c = normalizeCrop(item.crop);
@@ -125,4 +125,37 @@ export function getCropClipPath(item: SheetItem): string | undefined {
   const b = clamp((c.bottomMm / Math.max(1, item.heightMm)) * 100, 0, 48);
   const l = clamp((c.leftMm / Math.max(1, item.widthMm)) * 100, 0, 48);
   return `inset(${t}% ${r}% ${b}% ${l}%)`;
+}
+
+export function getSelectedItemIds(selection: Selection | null): string[] {
+  if (!selection || selection.type !== 'item') return [];
+  if (selection.ids && selection.ids.length > 0) return selection.ids;
+  return [selection.id];
+}
+
+export function isItemSelected(selection: Selection | null, id: string): boolean {
+  return getSelectedItemIds(selection).includes(id);
+}
+
+/**
+ * Pure grayscale threshold pixel transform for Crisp B&W label mode (also unit-tested in Node).
+ */
+export function applyThresholdToRgba(data: Uint8ClampedArray, threshold = 185): void {
+  const t = clamp(threshold, 40, 250);
+  for (let i = 0; i < data.length; i += 4) {
+    const a = data[i + 3];
+    if (a <= 16) {
+      data[i] = 255;
+      data[i + 1] = 255;
+      data[i + 2] = 255;
+      data[i + 3] = 255;
+      continue;
+    }
+    const lum = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+    const v = lum < t ? 0 : 255;
+    data[i] = v;
+    data[i + 1] = v;
+    data[i + 2] = v;
+    data[i + 3] = 255;
+  }
 }

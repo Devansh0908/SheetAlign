@@ -1,9 +1,11 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   Ban,
+  BookmarkPlus,
   Copy,
   FileImage,
   FileText,
+  GripVertical,
   Layers,
   Lock,
   Trash2,
@@ -16,9 +18,11 @@ import {
   Selection,
   SheetConfig,
   SheetItem,
+  SheetPresetTemplate,
   UsedZone,
   UsedZonePreset,
 } from '../types';
+import { isItemSelected } from '../lib/units';
 import { CustomSelect, StepperInput, ToggleSwitch } from './Controls';
 import {
   AutoPackIcon,
@@ -36,6 +40,10 @@ interface LeftSidebarProps {
   usedZones: UsedZone[];
   selection: Selection | null;
   isDrawingZone: boolean;
+  presets: SheetPresetTemplate[];
+  onApplyPreset: (preset: SheetPresetTemplate) => void;
+  onSavePreset: (name: string) => void;
+  onDeletePreset: (id: string) => void;
   onSheetChange: (patch: Partial<SheetConfig>) => void;
   onPresetChange: (preset: PaperPresetId) => void;
   onOrientationChange: (orientation: Orientation) => void;
@@ -48,6 +56,8 @@ interface LeftSidebarProps {
   onAddUsedPreset: (preset: UsedZonePreset) => void;
   onClearZones: () => void;
   onSelect: (sel: Selection | null) => void;
+  onRenameItem: (id: string, name: string) => void;
+  onMoveItemOrder: (dragId: string, targetId: string) => void;
   onDuplicateItem: (id: string) => void;
   onToggleLockItem: (id: string) => void;
   onDeleteItem: (id: string) => void;
@@ -77,6 +87,10 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   usedZones,
   selection,
   isDrawingZone,
+  presets,
+  onApplyPreset,
+  onSavePreset,
+  onDeletePreset,
   onSheetChange,
   onPresetChange,
   onOrientationChange,
@@ -89,16 +103,75 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   onAddUsedPreset,
   onClearZones,
   onSelect,
+  onRenameItem,
+  onMoveItemOrder,
   onDuplicateItem,
   onToggleLockItem,
   onDeleteItem,
   onDeleteZone,
   onClearAllItems,
 }) => {
+  const [selectedPresetId, setSelectedPresetId] = useState(presets[0]?.id ?? '');
+  const [editingLayerId, setEditingLayerId] = useState<string | null>(null);
+  const [draftLayerName, setDraftLayerName] = useState('');
+  const [dragLayerId, setDragLayerId] = useState<string | null>(null);
+  const [dropTargetId, setDropTargetId] = useState<string | null>(null);
   const multiPageMediaCount = items.filter((it) => it.kind === 'pdf' || it.kind === 'image').length;
+  const activePresetObj = presets.find((p) => p.id === selectedPresetId);
+
+  const commitLayerRename = () => {
+    if (editingLayerId && draftLayerName.trim()) {
+      onRenameItem(editingLayerId, draftLayerName.trim());
+    }
+    setEditingLayerId(null);
+  };
 
   return (
     <aside className="app-chrome w-[262px] shrink-0 sa-panel border-r overflow-y-auto flex flex-col divide-y divide-[var(--border)] select-none">
+      {/* 0. Saved Sheet Presets */}
+      <section className="p-3.5 space-y-2">
+        <div className="flex items-center justify-between">
+          <h2 className="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+            Saved Presets
+          </h2>
+          <button
+            type="button"
+            onClick={() => {
+              const name = window.prompt('Save current sheet setup & blocked zones as:', `${sheet.preset.toUpperCase()} Custom`);
+              if (name && name.trim()) onSavePreset(name.trim());
+            }}
+            className="inline-flex items-center gap-1 text-[10px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer transition"
+            title="Save current sheet size, margins & used-area blockers as a reusable preset"
+          >
+            <BookmarkPlus className="w-3 h-3" /> Save
+          </button>
+        </div>
+        <div className="flex items-center gap-1">
+          <CustomSelect
+            value={selectedPresetId}
+            options={presets.map((p) => ({ value: p.id, label: p.name }))}
+            onChange={(id) => {
+              setSelectedPresetId(id);
+              const found = presets.find((p) => p.id === id);
+              if (found) onApplyPreset(found);
+            }}
+          />
+          {activePresetObj && !activePresetObj.builtIn && (
+            <button
+              type="button"
+              onClick={() => {
+                onDeletePreset(activePresetObj.id);
+                setSelectedPresetId(presets[0]?.id ?? '');
+              }}
+              className="sa-btn-icon h-7 w-7 border border-[var(--border)] shrink-0"
+              title="Delete custom preset"
+            >
+              <Trash2 className="w-3 h-3" />
+            </button>
+          )}
+        </div>
+      </section>
+
       {/* 1. Sheet Setup */}
       <section className="p-3.5 space-y-2.5">
         <div className="flex items-center justify-between">
@@ -416,26 +489,83 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
         ) : (
           <div className="space-y-1">
             {[...items].reverse().map((item) => {
-              const active = selection?.type === 'item' && selection.id === item.id;
+              const active = isItemSelected(selection, item.id);
+              const isEditing = editingLayerId === item.id;
+              const isDropTarget = dropTargetId === item.id && dragLayerId !== item.id;
               const Icon =
                 item.kind === 'pdf' ? FileText : item.kind === 'text' ? Type : FileImage;
               return (
                 <div
                   key={item.id}
-                  onClick={() => onSelect({ type: 'item', id: item.id })}
-                  className={`group flex items-center justify-between gap-1.5 px-2 py-1.5 rounded-md text-[11.5px] cursor-pointer transition border anim-row-in ${
-                    active
+                  draggable={!isEditing}
+                  onDragStart={() => setDragLayerId(item.id)}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setDropTargetId(item.id);
+                  }}
+                  onDragLeave={() => {
+                    if (dropTargetId === item.id) setDropTargetId(null);
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    if (dragLayerId && dragLayerId !== item.id) {
+                      onMoveItemOrder(dragLayerId, item.id);
+                    }
+                    setDragLayerId(null);
+                    setDropTargetId(null);
+                  }}
+                  onDragEnd={() => {
+                    setDragLayerId(null);
+                    setDropTargetId(null);
+                  }}
+                  onClick={(e) => {
+                    if (e.shiftKey) {
+                      const cur = selection?.type === 'item' ? selection.ids ?? [selection.id] : [];
+                      const next = cur.includes(item.id)
+                        ? cur.filter((x) => x !== item.id)
+                        : [...cur, item.id];
+                      onSelect(next.length ? { type: 'item', id: next[next.length - 1], ids: next } : null);
+                    } else {
+                      onSelect({ type: 'item', id: item.id, ids: [item.id] });
+                    }
+                  }}
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    setEditingLayerId(item.id);
+                    setDraftLayerName(item.name);
+                  }}
+                  title="Drag to reorder · Double-click to rename · Shift+Click to multi-select"
+                  className={`group flex items-center justify-between gap-1 px-1.5 py-1.5 rounded-md text-[11.5px] cursor-pointer transition border anim-row-in ${
+                    isDropTarget
+                      ? 'border-t-2 border-t-[var(--text-primary)] border-x-transparent border-b-transparent'
+                      : active
                       ? 'bg-[var(--bg-subtle)] border-[var(--border-strong)] text-[var(--text-primary)]'
                       : 'border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
                   }`}
                 >
-                  <div className="flex items-center gap-1.5 min-w-0">
+                  <div className="flex items-center gap-1 min-w-0">
+                    <GripVertical className="w-3 h-3 shrink-0 opacity-30 group-hover:opacity-70 cursor-grab" />
                     <Icon className="w-3.5 h-3.5 shrink-0 opacity-75" />
                     <div className="min-w-0 leading-tight">
-                      <div className="truncate font-medium flex items-center gap-1">
-                        <span className="truncate">{item.name}</span>
-                        {item.locked && <Lock className="w-2.5 h-2.5 shrink-0 opacity-60" />}
-                      </div>
+                      {isEditing ? (
+                        <input
+                          autoFocus
+                          value={draftLayerName}
+                          onChange={(e) => setDraftLayerName(e.target.value)}
+                          onBlur={commitLayerRename}
+                          onClick={(e) => e.stopPropagation()}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') commitLayerRename();
+                            if (e.key === 'Escape') setEditingLayerId(null);
+                          }}
+                          className="sa-input h-5 px-1 text-[11px] w-28"
+                        />
+                      ) : (
+                        <div className="truncate font-medium flex items-center gap-1">
+                          <span className="truncate">{item.name}</span>
+                          {item.locked && <Lock className="w-2.5 h-2.5 shrink-0 opacity-60" />}
+                        </div>
+                      )}
                       <div className="text-[9.5px] text-[var(--text-muted)] tabular-nums">
                         {item.widthMm}×{item.heightMm} mm
                         {item.pageNumber !== undefined ? ` · p.${item.pageNumber}` : ''}

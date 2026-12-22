@@ -1,6 +1,7 @@
-import { degrees, PDFDocument, rgb, StandardFonts } from 'pdf-lib';
+import { degrees, PDFDocument, PDFEmbeddedPage, rgb, StandardFonts } from 'pdf-lib';
 import { GuideSettings, SheetConfig, SheetItem, SheetPage } from '../types';
 import { getActiveDataUrl, hasCrop, MM_TO_PT, normalizeCrop } from './units';
+import { getPdfSourceBytes } from './pdfCache';
 
 function hexToRgb(hex: string): { r: number; g: number; b: number } {
   const clean = hex.replace('#', '').trim();
@@ -36,9 +37,6 @@ function rotateVec(dx: number, dy: number, thetaRad: number): { x: number; y: nu
   return { x: dx * c - dy * s, y: dx * s + dy * c };
 }
 
-/**
- * Generates a cropped PNG slice from a data URL when manual crop insets are set.
- */
 async function renderCroppedDataUrl(item: SheetItem): Promise<{
   dataUrl: string;
   xMm: number;
@@ -81,15 +79,10 @@ async function renderCroppedDataUrl(item: SheetItem): Promise<{
     ctx.drawImage(img, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
   }
 
-  // Offset center properly for rotated item
   const theta = (item.rotation * Math.PI) / 180;
-  const localDx = (c.leftMm - c.rightMm) / 2;
-  const localDy = (c.topMm - c.bottomMm) / 2;
-  const rotOffset = rotateVec(localDx, localDy, theta);
-  const origCx = item.xMm + item.widthMm / 2;
-  const origCy = item.yMm + item.heightMm / 2;
-  const newCx = origCx + rotOffset.x;
-  const newCy = origCy + rotOffset.y;
+  const rotOffset = rotateVec((c.leftMm - c.rightMm) / 2, (c.topMm - c.bottomMm) / 2, theta);
+  const newCx = item.xMm + item.widthMm / 2 + rotOffset.x;
+  const newCy = item.yMm + item.heightMm / 2 + rotOffset.y;
 
   return {
     dataUrl: canvas.toDataURL('image/png'),
@@ -101,13 +94,60 @@ async function renderCroppedDataUrl(item: SheetItem): Promise<{
 }
 
 /**
- * Exports one or more SheetPages into a single exact-physical-size print-ready PDF.
- * Used-area blockers, grid lines, rulers, and safe margin guides are never included.
+ * Computes exact visible placement (accounting for manual crop insets) inside rotated coords.
+ */
+function computeVisibleBox(item: SheetItem): {
+  xMm: number;
+  yMm: number;
+  widthMm: number;
+  heightMm: number;
+  cropFrac: { left: number; right: number; top: number; bottom: number };
+} {
+  if (!hasCrop(item.crop)) {
+    return {
+      xMm: item.xMm,
+      yMm: item.yMm,
+      widthMm: item.widthMm,
+      heightMm: item.heightMm,
+      cropFrac: { left: 0, right: 0, top: 0, bottom: 0 },
+    };
+  }
+  const c = normalizeCrop(item.crop);
+  const visW = Math.max(1, item.widthMm - c.leftMm - c.rightMm);
+  const visH = Math.max(1, item.heightMm - c.topMm - c.bottomMm);
+  const theta = (item.rotation * Math.PI) / 180;
+  const rotOffset = rotateVec((c.leftMm - c.rightMm) / 2, (c.topMm - c.bottomMm) / 2, theta);
+  const newCx = item.xMm + item.widthMm / 2 + rotOffset.x;
+  const newCy = item.yMm + item.heightMm / 2 + rotOffset.y;
+  return {
+    xMm: newCx - visW / 2,
+    yMm: newCy - visH / 2,
+    widthMm: visW,
+    heightMm: visH,
+    cropFrac: {
+      left: c.leftMm / Math.max(0.1, item.widthMm),
+      right: c.rightMm / Math.max(0.1, item.widthMm),
+      top: c.topMm / Math.max(0.1, item.heightMm),
+      bottom: c.bottomMm / Math.max(0.1, item.heightMm),
+    },
+  };
+}
+
+export interface ExportOptions {
+  /** Optional map of pdfKey -> raw PDF bytes (used by automated tests or external callers) */
+  pdfBytesMap?: Map<string, Uint8Array>;
+}
+
+/**
+ * Exports one or more SheetPages into a single exact-physical-size PDF.
+ * Vector PDF items are embedded natively via pdf-lib embedPage() for infinite sharpness
+ * (unless Crisp B&W pixel threshold mode is enabled, in which case the B&W PNG is used).
  */
 export async function exportSheetsToPdf(
   sheet: SheetConfig,
   pages: SheetPage[],
-  guides: GuideSettings
+  guides: GuideSettings,
+  options?: ExportOptions
 ): Promise<Uint8Array> {
   const pdfDoc = await PDFDocument.create();
   const pageWidthPt = sheet.widthMm * MM_TO_PT;
@@ -116,6 +156,13 @@ export async function exportSheetsToPdf(
   const fontRegular = await pdfDoc.embedFont(StandardFonts.Helvetica);
   const fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
   const imageCache = new Map<string, Awaited<ReturnType<typeof pdfDoc.embedPng>>>();
+  const srcDocCache = new Map<string, PDFDocument>();
+  const embeddedPdfPageCache = new Map<string, PDFEmbeddedPage>();
+
+  const lookupPdfBytes = (pdfKey?: string): Uint8Array | undefined => {
+    if (!pdfKey) return undefined;
+    return options?.pdfBytesMap?.get(pdfKey) ?? getPdfSourceBytes(pdfKey);
+  };
 
   for (const sheetPage of pages) {
     const page = pdfDoc.addPage([pageWidthPt, pageHeightPt]);
@@ -124,6 +171,72 @@ export async function exportSheetsToPdf(
       const opacity = Math.max(0.1, Math.min(1, item.opacity ?? 1));
       const thetaDeg = -item.rotation;
       const thetaRad = (thetaDeg * Math.PI) / 180;
+
+      if (item.kind === 'pdf' && !item.bwMode && item.media?.pdfKey) {
+        const srcBytes = lookupPdfBytes(item.media.pdfKey);
+        const pageIdx = item.media.pdfPageIndex ?? 0;
+
+        if (srcBytes) {
+          let srcDoc = srcDocCache.get(item.media.pdfKey);
+          if (!srcDoc) {
+            srcDoc = await PDFDocument.load(srcBytes);
+            srcDocCache.set(item.media.pdfKey, srcDoc);
+          }
+
+          if (pageIdx >= 0 && pageIdx < srcDoc.getPageCount()) {
+            const srcPage = srcDoc.getPage(pageIdx);
+            const { width: srcW, height: srcH } = srcPage.getSize();
+            const vis = computeVisibleBox(item);
+
+            // Base box inside source page (normalized 0..1 from top-left)
+            const trim =
+              item.autoTrim && item.media.hasTrimmedDiff && item.media.trimBoxNorm
+                ? item.media.trimBoxNorm
+                : { x: 0, y: 0, w: 1, h: 1 };
+
+            const normLeft = trim.x + vis.cropFrac.left * trim.w;
+            const normRight = trim.x + (1 - vis.cropFrac.right) * trim.w;
+            const normTop = trim.y + vis.cropFrac.top * trim.h;
+            const normBottom = trim.y + (1 - vis.cropFrac.bottom) * trim.h;
+
+            // Convert top-left normalized box -> PDF bottom-left boundingBox (pt)
+            const leftPt = Math.max(0, normLeft * srcW);
+            const rightPt = Math.min(srcW, normRight * srcW);
+            const topPt = Math.min(srcH, (1 - normTop) * srcH);
+            const bottomPt = Math.max(0, (1 - normBottom) * srcH);
+
+            const cacheKey = `${item.media.pdfKey}#${pageIdx}:${leftPt.toFixed(1)},${bottomPt.toFixed(1)},${rightPt.toFixed(1)},${topPt.toFixed(1)}`;
+            let embeddedPage = embeddedPdfPageCache.get(cacheKey);
+            if (!embeddedPage) {
+              embeddedPage = await pdfDoc.embedPage(srcPage, {
+                left: leftPt,
+                bottom: bottomPt,
+                right: Math.max(leftPt + 1, rightPt),
+                top: Math.max(bottomPt + 1, topPt),
+              });
+              embeddedPdfPageCache.set(cacheKey, embeddedPage);
+            }
+
+            const wPt = vis.widthMm * MM_TO_PT;
+            const hPt = vis.heightMm * MM_TO_PT;
+            const cxPt = (vis.xMm + vis.widthMm / 2) * MM_TO_PT;
+            const cyPt = pageHeightPt - (vis.yMm + vis.heightMm / 2) * MM_TO_PT;
+            const blOffset = rotateVec(-wPt / 2, -hPt / 2, thetaRad);
+
+            page.drawPage(embeddedPage, {
+              x: cxPt + blOffset.x,
+              y: cyPt + blOffset.y,
+              width: wPt,
+              height: hPt,
+              rotate: degrees(thetaDeg),
+              opacity,
+            });
+
+            drawFinishingMarks(page, cxPt, cyPt, wPt, hPt, thetaDeg, thetaRad, guides);
+            continue;
+          }
+        }
+      }
 
       if (item.kind === 'image' || item.kind === 'pdf') {
         const prepared = await renderCroppedDataUrl(item);
@@ -231,7 +344,6 @@ function drawFinishingMarks(
     ];
 
     for (const [cx, cy, sx, sy] of corners) {
-      // Horizontal tick
       const h1 = rotateVec(cx + sx * off, cy, thetaRad);
       const h2 = rotateVec(cx + sx * (off + len), cy, thetaRad);
       page.drawLine({
@@ -240,7 +352,6 @@ function drawFinishingMarks(
         thickness,
         color: markColor,
       });
-      // Vertical tick
       const v1 = rotateVec(cx, cy + sy * off, thetaRad);
       const v2 = rotateVec(cx, cy + sy * (off + len), thetaRad);
       page.drawLine({

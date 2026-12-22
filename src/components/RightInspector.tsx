@@ -1,11 +1,20 @@
 import React from 'react';
 import {
   AlignCenter,
+  AlignCenterHorizontal,
+  AlignCenterVertical,
+  AlignEndHorizontal,
+  AlignEndVertical,
+  AlignHorizontalDistributeCenter,
   AlignLeft,
   AlignRight,
+  AlignStartHorizontal,
+  AlignStartVertical,
+  AlignVerticalDistributeCenter,
   ArrowDown,
   ArrowUp,
   Bold,
+  Contrast,
   Copy,
   Crop,
   Lock,
@@ -19,6 +28,7 @@ import {
 } from 'lucide-react';
 import {
   CropInsets,
+  GroupAlignMode,
   SheetConfig,
   SheetItem,
   SnapTarget,
@@ -33,12 +43,14 @@ interface RightInspectorProps {
   items: SheetItem[];
   usedZones: UsedZone[];
   selectedItem: SheetItem | null;
+  selectedIds: string[];
   selectedZone: UsedZone | null;
   onUpdateItem: (id: string, patch: Partial<SheetItem>, recordHistory?: boolean) => void;
   onResizeItemWidth: (id: string, widthMm: number) => void;
   onResizeItemHeight: (id: string, heightMm: number) => void;
   onToggleAutoTrim: (id: string, enabled: boolean) => void;
-  onChangeTrimThreshold: (id: string, threshold: number) => void;
+  onChangeTrimParams: (id: string, threshold: number, paddingMm: number) => void;
+  onToggleBwMode: (id: string, enabled: boolean, threshold?: number) => void;
   onResetOriginalSize: (id: string) => void;
   onFitToSheet: (id: string) => void;
   onFillWidth: (id: string) => void;
@@ -47,6 +59,12 @@ interface RightInspectorProps {
   onDuplicateItem: (id: string) => void;
   onReorderItem: (id: string, dir: 'up' | 'down') => void;
   onDeleteItem: (id: string) => void;
+  onGroupAlign: (mode: GroupAlignMode) => void;
+  onGroupDistribute: (axis: 'horizontal' | 'vertical') => void;
+  onGroupRotate: (deltaDeg: number) => void;
+  onGroupDuplicate: () => void;
+  onGroupDelete: () => void;
+  onGroupToggleLock: (locked: boolean) => void;
   onUpdateZone: (id: string, patch: Partial<UsedZone>) => void;
   onDeleteZone: (id: string) => void;
 }
@@ -58,12 +76,14 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   items,
   usedZones,
   selectedItem,
+  selectedIds,
   selectedZone,
   onUpdateItem,
   onResizeItemWidth,
   onResizeItemHeight,
   onToggleAutoTrim,
-  onChangeTrimThreshold,
+  onChangeTrimParams,
+  onToggleBwMode,
   onResetOriginalSize,
   onFitToSheet,
   onFillWidth,
@@ -72,6 +92,12 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   onDuplicateItem,
   onReorderItem,
   onDeleteItem,
+  onGroupAlign,
+  onGroupDistribute,
+  onGroupRotate,
+  onGroupDuplicate,
+  onGroupDelete,
+  onGroupToggleLock,
   onUpdateZone,
   onDeleteZone,
 }) => {
@@ -145,6 +171,97 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
           style={{ backgroundColor: 'var(--danger-bg)', borderColor: 'var(--danger-border)' }}
         >
           Already-printed space on a reused sheet. Skipped during print and PDF export, and avoided by Auto-Pack.
+        </p>
+      </aside>
+    );
+  }
+
+  if (selectedIds.length > 1) {
+    return (
+      <aside className="app-chrome w-[256px] shrink-0 sa-panel border-l overflow-y-auto p-3.5 space-y-4 select-none anim-row-in">
+        <div className="flex items-center justify-between">
+          <div>
+            <div className="text-[9.5px] uppercase tracking-wider font-semibold text-[var(--text-muted)]">
+              Multi-Select
+            </div>
+            <h2 className="text-xs font-semibold tabular-nums">{selectedIds.length} items selected</h2>
+          </div>
+          <div className="flex items-center gap-0.5">
+            <button type="button" onClick={onGroupDuplicate} className="sa-btn-icon p-1.5" title="Duplicate all">
+              <Copy className="w-3.5 h-3.5" />
+            </button>
+            <button type="button" onClick={onGroupDelete} className="sa-btn-icon p-1.5" title="Delete all">
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+
+        <div className="space-y-1.5">
+          <h3 className="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+            Align Group
+          </h3>
+          <div className="grid grid-cols-6 gap-1">
+            {(
+              [
+                ['left', AlignStartVertical, 'Align Left'],
+                ['center-h', AlignCenterVertical, 'Center Horizontally'],
+                ['right', AlignEndVertical, 'Align Right'],
+                ['top', AlignStartHorizontal, 'Align Top'],
+                ['center-v', AlignCenterHorizontal, 'Center Vertically'],
+                ['bottom', AlignEndHorizontal, 'Align Bottom'],
+              ] as Array<[GroupAlignMode, React.FC<{ className?: string }>, string]>
+            ).map(([mode, Icon, label]) => (
+              <button
+                key={mode}
+                type="button"
+                onClick={() => onGroupAlign(mode)}
+                className="sa-btn h-7 px-0"
+                title={label}
+              >
+                <Icon className="w-3.5 h-3.5" />
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {selectedIds.length >= 3 && (
+          <div className="space-y-1.5">
+            <h3 className="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+              Distribute Evenly
+            </h3>
+            <div className="grid grid-cols-2 gap-1.5">
+              <button type="button" onClick={() => onGroupDistribute('horizontal')} className="sa-btn h-7 text-[11px]">
+                <AlignHorizontalDistributeCenter className="w-3.5 h-3.5" /> Horizontal
+              </button>
+              <button type="button" onClick={() => onGroupDistribute('vertical')} className="sa-btn h-7 text-[11px]">
+                <AlignVerticalDistributeCenter className="w-3.5 h-3.5" /> Vertical
+              </button>
+            </div>
+          </div>
+        )}
+
+        <div className="space-y-1.5">
+          <h3 className="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+            Batch Actions
+          </h3>
+          <div className="grid grid-cols-2 gap-1.5">
+            <button type="button" onClick={() => onGroupRotate(-90)} className="sa-btn h-7 text-[11px]">
+              <RotateCcw className="w-3 h-3" /> -90°
+            </button>
+            <button type="button" onClick={() => onGroupRotate(90)} className="sa-btn h-7 text-[11px]">
+              <RotateCw className="w-3 h-3" /> +90°
+            </button>
+            <button type="button" onClick={() => onGroupToggleLock(true)} className="sa-btn h-7 text-[11px]">
+              <Lock className="w-3 h-3" /> Lock All
+            </button>
+            <button type="button" onClick={() => onGroupToggleLock(false)} className="sa-btn h-7 text-[11px]">
+              <Unlock className="w-3 h-3" /> Unlock All
+            </button>
+          </div>
+        </div>
+
+        <p className="text-[10.5px] text-[var(--text-muted)] leading-relaxed pt-2 border-t border-[var(--border)]">
+          Drag any selected item on the sheet to move the whole group together. Use <kbd className="font-mono text-[9.5px] px-1 rounded sa-subtle border">Shift+Click</kbd> to add/remove items.
         </p>
       </aside>
     );
@@ -512,9 +629,71 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
               min={200}
               max={253}
               value={selectedItem.media.trimThreshold}
-              onChange={(e) => onChangeTrimThreshold(selectedItem.id, Number(e.target.value))}
+              onChange={(e) =>
+                onChangeTrimParams(
+                  selectedItem.id,
+                  Number(e.target.value),
+                  selectedItem.media!.trimPaddingMm ?? 1.2
+                )
+              }
               className="w-full h-1.5 cursor-pointer"
             />
+          </div>
+
+          <div className="space-y-1">
+            <div className="flex justify-between text-[10px] text-[var(--text-muted)]">
+              <span>Border padding (mm)</span>
+              <span className="tabular-nums">{(selectedItem.media.trimPaddingMm ?? 1.2).toFixed(1)} mm</span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={8}
+              step={0.5}
+              value={selectedItem.media.trimPaddingMm ?? 1.2}
+              onChange={(e) =>
+                onChangeTrimParams(
+                  selectedItem.id,
+                  selectedItem.media!.trimThreshold,
+                  Number(e.target.value)
+                )
+              }
+              className="w-full h-1.5 cursor-pointer"
+            />
+          </div>
+
+          {/* Crisp B&W Barcode Mode */}
+          <div className="pt-2 border-t border-[var(--border)] space-y-2">
+            <h4 className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)] flex items-center gap-1.5">
+              <Contrast className="w-3 h-3" />
+              Crisp B&amp;W Label Mode
+            </h4>
+            <ToggleSwitch
+              label="High-contrast pure B&W"
+              description="Sharpens gray barcodes for laser & thermal printers"
+              checked={Boolean(selectedItem.bwMode)}
+              onChange={(v) =>
+                onToggleBwMode(selectedItem.id, v, selectedItem.bwThreshold ?? 185)
+              }
+            />
+            {selectedItem.bwMode && (
+              <div className="space-y-1 anim-row-in">
+                <div className="flex justify-between text-[10px] text-[var(--text-muted)]">
+                  <span>B&amp;W threshold</span>
+                  <span className="tabular-nums">{selectedItem.bwThreshold ?? 185}</span>
+                </div>
+                <input
+                  type="range"
+                  min={80}
+                  max={235}
+                  value={selectedItem.bwThreshold ?? 185}
+                  onChange={(e) =>
+                    onToggleBwMode(selectedItem.id, true, Number(e.target.value))
+                  }
+                  className="w-full h-1.5 cursor-pointer"
+                />
+              </div>
+            )}
           </div>
 
           <div className="pt-1 border-t border-[var(--border)] space-y-1.5">

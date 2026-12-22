@@ -13,6 +13,8 @@ import {
   getActiveDataUrl,
   getCropClipPath,
   getItemAABB,
+  getSelectedItemIds,
+  isItemSelected,
   PT_TO_MM,
   rectsOverlap,
   round1,
@@ -23,7 +25,14 @@ import { computeMagneticSnap } from '../lib/layout';
 type HandleDir = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
 
 interface DragState {
-  mode: 'move-item' | 'resize-item' | 'rotate-item' | 'move-zone' | 'resize-zone' | 'draw-zone';
+  mode:
+    | 'move-item'
+    | 'resize-item'
+    | 'rotate-item'
+    | 'move-zone'
+    | 'resize-zone'
+    | 'draw-zone'
+    | 'marquee';
   id?: string;
   handle?: HandleDir;
   startClientX: number;
@@ -33,6 +42,7 @@ interface DragState {
   origW: number;
   origH: number;
   origRot: number;
+  groupOrigins?: Map<string, { xMm: number; yMm: number }>;
   centerClientX?: number;
   centerClientY?: number;
   moved: boolean;
@@ -98,6 +108,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   const dragRef = useRef<DragState | null>(null);
   const [snapLines, setSnapLines] = useState<SnapLine[]>([]);
   const [drawPreview, setDrawPreview] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
+  const [marqueePreview, setMarqueePreview] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
   const [editingTextId, setEditingTextId] = useState<string | null>(null);
   const [activeReadout, setActiveReadout] = useState<string | null>(null);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
@@ -114,11 +125,14 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   pxPerMmRef.current = pxPerMm;
   const zoomRef = useRef(zoom);
   zoomRef.current = zoom;
+  const selectionRef = useRef(selection);
+  selectionRef.current = selection;
 
   const sheetWPx = sheet.widthMm * pxPerMm;
   const sheetHPx = sheet.heightMm * pxPerMm;
+  const selectedIds = getSelectedItemIds(selection);
+  const isMultiSelect = selectedIds.length > 1;
 
-  // Compute crisp ruler tick positions
   const hTicks = useMemo(() => {
     const out: number[] = [];
     for (let mm = 0; mm <= sheet.widthMm; mm += 5) out.push(mm);
@@ -133,7 +147,6 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
 
   const labelStep = pxPerMm >= 2.2 ? 20 : pxPerMm >= 1.3 ? 30 : 50;
 
-  // Ctrl + wheel zoom
   useEffect(() => {
     const el = stageRef.current;
     if (!el) return;
@@ -162,14 +175,28 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
 
       if (drag.mode === 'move-item' && drag.id) {
         const list = itemsRef.current;
-        const moving = list.find((it) => it.id === drag.id);
-        if (!moving || moving.locked) return;
+        const primary = list.find((it) => it.id === drag.id);
+        if (!primary || primary.locked) return;
+
+        // Multi-item group move
+        if (drag.groupOrigins && drag.groupOrigins.size > 1) {
+          onItemsLiveChange(
+            list.map((it) => {
+              const orig = drag.groupOrigins!.get(it.id);
+              if (!orig || it.locked) return it;
+              return { ...it, xMm: round1(orig.xMm + dxMm), yMm: round1(orig.yMm + dyMm) };
+            })
+          );
+          setSnapLines([]);
+          setActiveReadout(`Moving ${drag.groupOrigins.size} items`);
+          return;
+        }
 
         let nx = round1(drag.origX + dxMm);
         let ny = round1(drag.origY + dyMm);
 
         if (curGuides.snapEnabled && !e.altKey) {
-          const snapped = computeMagneticSnap(moving, nx, ny, list, zonesRef.current, curSheet, 2.4);
+          const snapped = computeMagneticSnap(primary, nx, ny, list, zonesRef.current, curSheet, 2.4);
           nx = snapped.xMm;
           ny = snapped.yMm;
           setSnapLines(snapped.lines);
@@ -283,12 +310,14 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
           )
         );
         setActiveReadout(`Used zone: ${nw} × ${nh} mm`);
-      } else if (drag.mode === 'draw-zone') {
+      } else if (drag.mode === 'draw-zone' || drag.mode === 'marquee') {
         const x = clamp(Math.min(drag.origX, drag.origX + dxMm), 0, curSheet.widthMm);
         const y = clamp(Math.min(drag.origY, drag.origY + dyMm), 0, curSheet.heightMm);
         const x2 = clamp(Math.max(drag.origX, drag.origX + dxMm), 0, curSheet.widthMm);
         const y2 = clamp(Math.max(drag.origY, drag.origY + dyMm), 0, curSheet.heightMm);
-        setDrawPreview({ x: round1(x), y: round1(y), w: round1(x2 - x), h: round1(y2 - y) });
+        const box = { x: round1(x), y: round1(y), w: round1(x2 - x), h: round1(y2 - y) };
+        if (drag.mode === 'draw-zone') setDrawPreview(box);
+        else setMarqueePreview(box);
       }
     };
 
@@ -317,6 +346,26 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
         return;
       }
 
+      if (drag.mode === 'marquee') {
+        setMarqueePreview((prev) => {
+          if (prev && prev.w >= 2 && prev.h >= 2) {
+            const boxRect = { xMm: prev.x, yMm: prev.y, widthMm: prev.w, heightMm: prev.h };
+            const hitIds = itemsRef.current
+              .filter((it) => rectsOverlap(getItemAABB(it), boxRect))
+              .map((it) => it.id);
+            if (hitIds.length > 0) {
+              onSelect({ type: 'item', id: hitIds[0], ids: hitIds });
+            } else {
+              onSelect(null);
+            }
+          } else if (!drag.moved) {
+            onSelect(null);
+          }
+          return null;
+        });
+        return;
+      }
+
       if (drag.moved) onCommitHistory();
     };
 
@@ -326,15 +375,18 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
     };
-  }, [onAddZone, onCommitHistory, onExitDrawZone, onItemsLiveChange, onZonesLiveChange]);
+  }, [onAddZone, onCommitHistory, onExitDrawZone, onItemsLiveChange, onSelect, onZonesLiveChange]);
 
   const handleSheetPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0) return;
-    if (isDrawingZone && sheetRef.current) {
+    if (e.button !== 0 || !sheetRef.current) return;
+    const rect = sheetRef.current.getBoundingClientRect();
+    const startX = clamp((e.clientX - rect.left) / pxPerMm, 0, sheet.widthMm);
+    const startY = clamp((e.clientY - rect.top) / pxPerMm, 0, sheet.heightMm);
+
+    setEditingTextId(null);
+
+    if (isDrawingZone) {
       e.stopPropagation();
-      const rect = sheetRef.current.getBoundingClientRect();
-      const startX = clamp((e.clientX - rect.left) / pxPerMm, 0, sheet.widthMm);
-      const startY = clamp((e.clientY - rect.top) / pxPerMm, 0, sheet.heightMm);
       dragRef.current = {
         mode: 'draw-zone',
         startClientX: e.clientX,
@@ -349,15 +401,53 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       setDrawPreview({ x: round1(startX), y: round1(startY), w: 0, h: 0 });
       return;
     }
-    onSelect(null);
-    setEditingTextId(null);
+
+    // Marquee selection drag on empty sheet space
+    dragRef.current = {
+      mode: 'marquee',
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      origX: startX,
+      origY: startY,
+      origW: 0,
+      origH: 0,
+      origRot: 0,
+      moved: false,
+    };
+    setMarqueePreview({ x: round1(startX), y: round1(startY), w: 0, h: 0 });
   };
 
   const startMoveItem = (e: React.PointerEvent, item: SheetItem) => {
     if (isDrawingZone || editingTextId === item.id || e.button !== 0) return;
     e.stopPropagation();
-    onSelect({ type: 'item', id: item.id });
+
+    // Shift+Click toggles multi-selection
+    if (e.shiftKey) {
+      const curIds = getSelectedItemIds(selectionRef.current);
+      let nextIds: string[];
+      if (curIds.includes(item.id)) {
+        nextIds = curIds.filter((id) => id !== item.id);
+      } else {
+        nextIds = [...curIds, item.id];
+      }
+      if (nextIds.length === 0) onSelect(null);
+      else onSelect({ type: 'item', id: nextIds[nextIds.length - 1], ids: nextIds });
+      return;
+    }
+
+    const curIds = getSelectedItemIds(selectionRef.current);
+    const activeGroup = curIds.includes(item.id) && curIds.length > 1 ? curIds : [item.id];
+    if (activeGroup.length === 1) {
+      onSelect({ type: 'item', id: item.id, ids: [item.id] });
+    }
     if (item.locked) return;
+
+    const groupOrigins = new Map<string, { xMm: number; yMm: number }>();
+    for (const id of activeGroup) {
+      const found = itemsRef.current.find((it) => it.id === id);
+      if (found && !found.locked) groupOrigins.set(id, { xMm: found.xMm, yMm: found.yMm });
+    }
+
     dragRef.current = {
       mode: 'move-item',
       id: item.id,
@@ -368,6 +458,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       origW: item.widthMm,
       origH: item.heightMm,
       origRot: item.rotation,
+      groupOrigins: groupOrigins.size > 1 ? groupOrigins : undefined,
       moved: false,
     };
   };
@@ -472,14 +563,12 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
         }
       }}
     >
-      {/* Floating live readout badge */}
       {activeReadout && (
         <div className="fixed bottom-12 left-1/2 -translate-x-1/2 z-40 px-3 py-1 rounded bg-[#111111] text-[#f5f5f5] border border-white/15 text-[11px] font-medium tabular-nums shadow-lg pointer-events-none anim-toast">
           {activeReadout}
         </div>
       )}
 
-      {/* Draw-mode banner */}
       {isDrawingZone && (
         <div
           className="fixed top-16 left-1/2 -translate-x-1/2 z-40 px-3.5 py-1.5 rounded text-white text-xs font-medium shadow-lg pointer-events-none anim-toast"
@@ -489,7 +578,6 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
         </div>
       )}
 
-      {/* Paper + Rulers wrapper */}
       <div key={pageKey} className="relative my-auto shrink-0 anim-sheet">
         <div className="flex items-center justify-between mb-2 px-0.5 text-[10.5px] text-[var(--text-muted)] select-none">
           <span className="font-medium uppercase tracking-wider">
@@ -507,111 +595,62 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
             paddingTop: guides.showRulers ? RULER_SIZE : 0,
           }}
         >
-          {/* Top-left ruler corner */}
           {guides.showRulers && (
             <div
               className="absolute z-10 border-t border-l border-r border-b border-[var(--border-strong)] flex items-center justify-center text-[8px] font-mono text-[var(--ruler-label)] select-none"
-              style={{
-                left: 0,
-                top: 0,
-                width: RULER_SIZE,
-                height: RULER_SIZE,
-                backgroundColor: 'var(--ruler-bg)',
-              }}
+              style={{ left: 0, top: 0, width: RULER_SIZE, height: RULER_SIZE, backgroundColor: 'var(--ruler-bg)' }}
             >
               mm
             </div>
           )}
 
-          {/* Top Horizontal Ruler */}
           {guides.showRulers && (
             <div
               className="absolute z-10 overflow-hidden border-t border-b border-r border-[var(--border-strong)] select-none pointer-events-none"
-              style={{
-                left: RULER_SIZE,
-                top: 0,
-                width: sheetWPx,
-                height: RULER_SIZE,
-                backgroundColor: 'var(--ruler-bg)',
-              }}
+              style={{ left: RULER_SIZE, top: 0, width: sheetWPx, height: RULER_SIZE, backgroundColor: 'var(--ruler-bg)' }}
             >
               {hTicks.map((mm) => {
                 const major = mm % 10 === 0;
                 const labeled = mm % labelStep === 0 && mm < sheet.widthMm - 6;
                 return (
-                  <div
-                    key={mm}
-                    style={{ left: mm * pxPerMm }}
-                    className="absolute bottom-0 flex flex-col items-start"
-                  >
+                  <div key={mm} style={{ left: mm * pxPerMm }} className="absolute bottom-0 flex flex-col items-start">
                     {labeled && (
-                      <span
-                        className="text-[8.5px] font-mono leading-none pl-0.5 mb-0.5 tabular-nums"
-                        style={{ color: 'var(--ruler-label)' }}
-                      >
+                      <span className="text-[8.5px] font-mono leading-none pl-0.5 mb-0.5 tabular-nums" style={{ color: 'var(--ruler-label)' }}>
                         {mm}
                       </span>
                     )}
-                    <div
-                      style={{
-                        width: 1,
-                        height: major ? 7 : 4,
-                        backgroundColor: 'var(--ruler-tick)',
-                      }}
-                    />
+                    <div style={{ width: 1, height: major ? 7 : 4, backgroundColor: 'var(--ruler-tick)' }} />
                   </div>
                 );
               })}
             </div>
           )}
 
-          {/* Left Vertical Ruler */}
           {guides.showRulers && (
             <div
               className="absolute z-10 overflow-hidden border-l border-r border-b border-[var(--border-strong)] select-none pointer-events-none"
-              style={{
-                left: 0,
-                top: RULER_SIZE,
-                width: RULER_SIZE,
-                height: sheetHPx,
-                backgroundColor: 'var(--ruler-bg)',
-              }}
+              style={{ left: 0, top: RULER_SIZE, width: RULER_SIZE, height: sheetHPx, backgroundColor: 'var(--ruler-bg)' }}
             >
               {vTicks.map((mm) => {
                 const major = mm % 10 === 0;
                 const labeled = mm % labelStep === 0 && mm > 0 && mm < sheet.heightMm - 8;
                 return (
-                  <div
-                    key={mm}
-                    style={{ top: mm * pxPerMm }}
-                    className="absolute right-0 flex items-center"
-                  >
+                  <div key={mm} style={{ top: mm * pxPerMm }} className="absolute right-0 flex items-center">
                     {labeled && (
                       <span
                         className="text-[8px] font-mono leading-none pr-0.5 tabular-nums"
-                        style={{
-                          color: 'var(--ruler-label)',
-                          writingMode: 'vertical-rl',
-                          transform: 'rotate(180deg)',
-                        }}
+                        style={{ color: 'var(--ruler-label)', writingMode: 'vertical-rl', transform: 'rotate(180deg)' }}
                       >
                         {mm}
                       </span>
                     )}
-                    <div
-                      style={{
-                        height: 1,
-                        width: major ? 6 : 3.5,
-                        backgroundColor: 'var(--ruler-tick)',
-                      }}
-                    />
+                    <div style={{ height: 1, width: major ? 6 : 3.5, backgroundColor: 'var(--ruler-tick)' }} />
                   </div>
                 );
               })}
             </div>
           )}
 
-          {/* The physical white sheet */}
           <div
             ref={sheetRef}
             onPointerDown={handleSheetPointerDown}
@@ -629,7 +668,6 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
             }}
             className="relative bg-white select-none"
           >
-            {/* Safe margin guide */}
             {guides.showMargin && sheet.marginMm > 0 && (
               <div
                 className="absolute pointer-events-none border border-dashed"
@@ -647,7 +685,6 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
               </div>
             )}
 
-            {/* Empty state */}
             {items.length === 0 && usedZones.length === 0 && (
               <div className="absolute inset-0 flex flex-col items-center justify-center p-8 text-center pointer-events-none">
                 <div className="w-11 h-11 rounded-md border border-neutral-300 bg-neutral-100 text-neutral-600 flex items-center justify-center mb-3">
@@ -657,12 +694,11 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
                   Drop PDFs or images onto this sheet
                 </p>
                 <p className="text-[11px] text-neutral-500 mt-1 max-w-[260px] leading-relaxed">
-                  Or paste a screenshot with <span className="font-mono">Ctrl+V</span>. Blank borders are auto-trimmed so paper is never wasted.
+                  Paste screenshots with <span className="font-mono">Ctrl+V</span>, or drag on empty space to multi-select.
                 </p>
               </div>
             )}
 
-            {/* Used-Area Blockers */}
             {usedZones.map((zone) => {
               const isSelected = selection?.type === 'zone' && selection.id === zone.id;
               return (
@@ -697,22 +733,22 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
               );
             })}
 
-            {/* Draw preview */}
             {drawPreview && (
               <div
                 className="absolute used-zone-hatch border-2 border-dashed border-[#991b1b] pointer-events-none z-30"
-                style={{
-                  left: drawPreview.x * pxPerMm,
-                  top: drawPreview.y * pxPerMm,
-                  width: drawPreview.w * pxPerMm,
-                  height: drawPreview.h * pxPerMm,
-                }}
+                style={{ left: drawPreview.x * pxPerMm, top: drawPreview.y * pxPerMm, width: drawPreview.w * pxPerMm, height: drawPreview.h * pxPerMm }}
               />
             )}
 
-            {/* Printable Items */}
+            {marqueePreview && marqueePreview.w > 1 && marqueePreview.h > 1 && (
+              <div
+                className="absolute border border-dashed border-neutral-900 bg-neutral-900/8 pointer-events-none z-50"
+                style={{ left: marqueePreview.x * pxPerMm, top: marqueePreview.y * pxPerMm, width: marqueePreview.w * pxPerMm, height: marqueePreview.h * pxPerMm }}
+              />
+            )}
+
             {items.map((item) => {
-              const isSelected = selection?.type === 'item' && selection.id === item.id;
+              const isSelected = isItemSelected(selection, item.id);
               const isEditing = editingTextId === item.id;
               const itemAabb = getItemAABB(item);
               const overlapsUsed = usedZones.some((z) => rectsOverlap(itemAabb, z));
@@ -727,7 +763,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
                   onDoubleClick={(e) => {
                     if (item.kind === 'text' && !item.locked) {
                       e.stopPropagation();
-                      onSelect({ type: 'item', id: item.id });
+                      onSelect({ type: 'item', id: item.id, ids: [item.id] });
                       setEditingTextId(item.id);
                     }
                   }}
@@ -757,12 +793,10 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
                       : 'hover:ring-1 hover:ring-neutral-500/80'
                   }`}
                 >
-                  {/* Cut-line preview */}
                   {guides.showCutLines && (item.kind === 'image' || item.kind === 'pdf') && (
                     <div className="absolute -inset-[1.5px] border border-dashed border-neutral-500 pointer-events-none" />
                   )}
 
-                  {/* Corner crop marks preview */}
                   {guides.showCropMarks && (item.kind === 'image' || item.kind === 'pdf') && (
                     <>
                       <span className="absolute pointer-events-none border-t border-neutral-800" style={{ top: 0, left: -cropOffPx - cropLenPx, width: cropLenPx }} />
@@ -776,7 +810,6 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
                     </>
                   )}
 
-                  {/* Media content */}
                   {(item.kind === 'image' || item.kind === 'pdf') && (
                     <img
                       src={getActiveDataUrl(item)}
@@ -787,14 +820,16 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
                     />
                   )}
 
-                  {/* Text note */}
                   {item.kind === 'text' &&
                     (isEditing ? (
                       <textarea
                         autoFocus
                         value={item.text ?? ''}
                         onChange={(e) => onUpdateItemText(item.id, e.target.value)}
-                        onBlur={() => setEditingTextId(null)}
+                        onBlur={() => {
+                          setEditingTextId(null);
+                          onCommitHistory();
+                        }}
                         onPointerDown={(e) => e.stopPropagation()}
                         style={{
                           fontFamily: 'Helvetica, Arial, sans-serif',
@@ -824,27 +859,21 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
                       </div>
                     ))}
 
-                  {/* Locked indicator */}
                   {isSelected && item.locked && (
                     <div className="absolute -top-5 right-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-sm bg-neutral-900 text-white text-[9px] font-medium pointer-events-none">
                       <Lock className="w-2.5 h-2.5" /> Locked
                     </div>
                   )}
 
-                  {/* Overlap warning */}
                   {overlapsUsed && (
                     <div className="absolute -top-5 left-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-sm bg-[#991b1b] text-white text-[9px] font-semibold pointer-events-none whitespace-nowrap">
                       <AlertTriangle className="w-2.5 h-2.5" /> Overlaps used zone
                     </div>
                   )}
 
-                  {/* Selection handles (only when unlocked) */}
-                  {isSelected && !isEditing && !item.locked && (
+                  {isSelected && !isMultiSelect && !isEditing && !item.locked && (
                     <>
-                      <div
-                        className="absolute left-1/2 -translate-x-1/2 w-px bg-neutral-900 pointer-events-none"
-                        style={{ top: -22, height: 22 }}
-                      />
+                      <div className="absolute left-1/2 -translate-x-1/2 w-px bg-neutral-900 pointer-events-none" style={{ top: -22, height: 22 }} />
                       <button
                         type="button"
                         onPointerDown={(e) => startRotateItem(e, item)}
@@ -869,7 +898,6 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
               );
             })}
 
-            {/* Crisp monochrome magnetic snap lines */}
             {snapLines.map((line, idx) =>
               line.axis === 'x' ? (
                 <div
@@ -889,7 +917,6 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
         </div>
       </div>
 
-      {/* Drag-and-drop overlay */}
       {isDraggingFile && (
         <div className="fixed inset-0 z-50 bg-black/45 backdrop-blur-[2px] flex items-center justify-center pointer-events-none anim-backdrop">
           <div className="sa-panel border-2 border-dashed border-[var(--text-primary)] rounded-lg shadow-2xl px-8 py-6 text-center anim-modal">

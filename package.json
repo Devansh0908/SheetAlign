@@ -1,11 +1,12 @@
 {
   "name": "printer-aligner",
   "private": true,
-  "version": "1.0.0",
+  "version": "3.1.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
+    "test": "vitest run",
     "build:share": "tsc -b && vite build && powershell -NoProfile -ExecutionPolicy Bypass -File build/build-share.ps1",
     "preview": "vite preview"
   },
@@ -23,6 +24,7 @@
     "@vitejs/plugin-react": "^4.5.2",
     "tailwindcss": "^4.1.10",
     "typescript": "^5.8.3",
-    "vite": "^6.3.5"
+    "vite": "^6.3.5",
+    "vitest": "^3.2.4"
   }
 }

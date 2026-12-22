@@ -1,18 +1,10 @@
-export interface NativePrintRequest {
-  printerName: string;
-  scalePct: number;
-  widthMm: number;
-  heightMm: number;
-  orientation: 'portrait' | 'landscape';
-  copies: number;
-  grayscale: boolean;
-  pageRanges?: string;
-}
+import { VirtualPrinterStatus } from '../types';
 
 export interface NativePrintersPayload {
   printers: string[];
   defaultPrinter: string;
   hasVirtualPrinter: boolean;
+  virtualPrinterStatus?: VirtualPrinterStatus;
   error?: string;
 }
 
@@ -20,12 +12,6 @@ export interface NativePrintResult {
   ok: boolean;
   status: string;
   message: string;
-}
-
-export interface NativeIncomingFile {
-  name: string;
-  mime: string;
-  base64: string;
 }
 
 interface WebView2Bridge {
@@ -50,13 +36,12 @@ export function sendNativeMessage(msg: Record<string, unknown>): boolean {
   return true;
 }
 
-export function subscribeNativeMessages(
-  handlers: {
-    onPrinters?: (payload: NativePrintersPayload) => void;
-    onPrintResult?: (payload: NativePrintResult) => void;
-    onOpenFile?: (file: File) => void;
-  }
-): () => void {
+export function subscribeNativeMessages(handlers: {
+  onPrinters?: (payload: NativePrintersPayload) => void;
+  onPrintResult?: (payload: NativePrintResult) => void;
+  onTestJobResult?: (payload: { ok: boolean; message: string }) => void;
+  onOpenFile?: (file: File) => void;
+}): () => void {
   const wv = getWebView();
   if (!wv) return () => {};
 
@@ -70,12 +55,18 @@ export function subscribeNativeMessages(
         printers: Array.isArray(data.printers) ? (data.printers as string[]) : [],
         defaultPrinter: String(data.defaultPrinter ?? ''),
         hasVirtualPrinter: Boolean(data.hasVirtualPrinter),
+        virtualPrinterStatus: data.virtualPrinterStatus as VirtualPrinterStatus | undefined,
         error: data.error ? String(data.error) : undefined,
       });
     } else if (data.type === 'printResult' && handlers.onPrintResult) {
       handlers.onPrintResult({
         ok: Boolean(data.ok),
         status: String(data.status ?? ''),
+        message: String(data.message ?? ''),
+      });
+    } else if (data.type === 'testJobResult' && handlers.onTestJobResult) {
+      handlers.onTestJobResult({
+        ok: Boolean(data.ok),
         message: String(data.message ?? ''),
       });
     } else if (data.type === 'openFile' && handlers.onOpenFile) {

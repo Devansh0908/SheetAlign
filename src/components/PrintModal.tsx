@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Loader2, Lock, Printer, RefreshCw, X } from 'lucide-react';
-import { SheetConfig } from '../types';
+import { SheetConfig, VirtualPrinterStatus } from '../types';
 import { CustomSelect, StepperInput, ToggleSwitch } from './Controls';
 import { isNativeDesktop } from '../lib/nativeBridge';
 
@@ -12,8 +12,10 @@ interface PrintModalProps {
   printers: string[];
   defaultPrinter: string;
   hasVirtualPrinter: boolean;
+  virtualPrinterStatus: VirtualPrinterStatus | null;
   isPrinting: boolean;
   onRefreshPrinters: () => void;
+  onSendTestJob: () => void;
   onNativePrint: (opts: {
     printerName: string;
     copies: number;
@@ -33,8 +35,10 @@ export const PrintModal: React.FC<PrintModalProps> = ({
   printers,
   defaultPrinter,
   hasVirtualPrinter,
+  virtualPrinterStatus,
   isPrinting,
   onRefreshPrinters,
+  onSendTestJob,
   onNativePrint,
   onSystemPrint,
   onClose,
@@ -200,11 +204,39 @@ export const PrintModal: React.FC<PrintModalProps> = ({
                 onChange={setGrayscale}
               />
 
-              {hasVirtualPrinter && (
-                <p className="text-[10.5px] text-[var(--text-muted)] pt-1 border-t border-[var(--border)]">
-                  Virtual printer <strong>&ldquo;SheetAlign&rdquo;</strong> is active — print to it from any Windows app to capture jobs directly here.
-                </p>
-              )}
+              {/* Virtual printer status & self-test */}
+              <div className="pt-2 border-t border-[var(--border)] flex items-center justify-between gap-2 text-[10.5px]">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 font-medium text-[var(--text-primary)]">
+                    <span
+                      className="w-2 h-2 rounded-full shrink-0"
+                      style={{
+                        backgroundColor: hasVirtualPrinter
+                          ? '#16a34a'
+                          : 'var(--text-muted)',
+                      }}
+                    />
+                    <span className="truncate">
+                      Virtual Printer: {hasVirtualPrinter ? 'Installed' : 'Not installed'}
+                    </span>
+                  </div>
+                  <div className="text-[10px] text-[var(--text-muted)] pl-3.5 tabular-nums">
+                    Watcher: {virtualPrinterStatus?.watcherRunning ? 'Active' : 'In-app only'} ·{' '}
+                    {virtualPrinterStatus?.spoolJobCount ?? 0} cached job(s)
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onSendTestJob();
+                  }}
+                  className="sa-btn h-6.5 px-2 text-[10px] shrink-0"
+                  title="Send a synthetic PDF test label through the spool capture pipeline"
+                >
+                  Send Test Job
+                </button>
+              </div>
             </>
           ) : (
             <div className="space-y-2 text-[11.5px] text-[var(--text-secondary)] leading-relaxed">

@@ -1,23 +1,24 @@
 import { getDocument, GlobalWorkerOptions } from 'pdfjs-dist';
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
-import { MediaAsset } from '../types';
-import { DEFAULT_IMAGE_DPI, PT_TO_MM, round1 } from './units';
+import { MediaAsset, NormalizedBox } from '../types';
+import { applyThresholdToRgba, DEFAULT_IMAGE_DPI, PT_TO_MM, round1, uid } from './units';
+import { registerPdfSourceBytes } from './pdfCache';
 
 GlobalWorkerOptions.workerSrc = workerUrl;
 
-const MAX_PDF_RENDER_PX = 2400; // Crisp >300 DPI for 4x6 labels without exhausting memory
-const DEFAULT_PDF_RENDER_SCALE = 3.0; // ~216 DPI on A4, ~300+ DPI on small labels after cap logic
+const MAX_PDF_RENDER_PX = 2400;
+const DEFAULT_PDF_RENDER_SCALE = 3.0;
+export const DEFAULT_TRIM_PADDING_MM = 1.2;
+export const DEFAULT_BW_THRESHOLD = 185;
 
 interface TrimResult {
   dataUrl: string;
   widthPx: number;
   heightPx: number;
+  trimBoxNorm: NormalizedBox;
   hasDiff: boolean;
 }
 
-/**
- * Loads a data URL into an HTMLImageElement.
- */
 function loadImage(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new Image();
@@ -27,22 +28,20 @@ function loadImage(src: string): Promise<HTMLImageElement> {
   });
 }
 
-/**
- * Scans a canvas for non-white pixels and crops surrounding blank whitespace,
- * keeping a small safety padding so black label borders are never clipped.
- */
 export function trimCanvasWhitespace(
   sourceCanvas: HTMLCanvasElement,
   threshold = 246,
   padPx = 10
 ): TrimResult {
   const { width, height } = sourceCanvas;
+  const fullBox: NormalizedBox = { x: 0, y: 0, w: 1, h: 1 };
   const ctx = sourceCanvas.getContext('2d', { willReadFrequently: true });
   if (!ctx || width === 0 || height === 0) {
     return {
       dataUrl: sourceCanvas.toDataURL('image/png'),
       widthPx: width,
       heightPx: height,
+      trimBoxNorm: fullBox,
       hasDiff: false,
     };
   }
@@ -61,10 +60,7 @@ export function trimCanvasWhitespace(
       const idx = rowOffset + x * 4;
       const a = data[idx + 3];
       if (a <= 16) continue;
-      const r = data[idx];
-      const g = data[idx + 1];
-      const b = data[idx + 2];
-      if (r < threshold || g < threshold || b < threshold) {
+      if (data[idx] < threshold || data[idx + 1] < threshold || data[idx + 2] < threshold) {
         if (x < minX) minX = x;
         if (x > maxX) maxX = x;
         if (y < minY) minY = y;
@@ -73,12 +69,12 @@ export function trimCanvasWhitespace(
     }
   }
 
-  // Blank page fallback
   if (maxX < minX || maxY < minY) {
     return {
       dataUrl: sourceCanvas.toDataURL('image/png'),
       widthPx: width,
       heightPx: height,
+      trimBoxNorm: fullBox,
       hasDiff: false,
     };
   }
@@ -90,17 +86,14 @@ export function trimCanvasWhitespace(
 
   const cropW = ex - sx + 1;
   const cropH = ey - sy + 1;
-
-  // Consider it meaningfully different only if at least 2% of width or height was removed
-  const removedX = width - cropW;
-  const removedY = height - cropH;
-  const hasDiff = removedX > width * 0.02 || removedY > height * 0.02;
+  const hasDiff = width - cropW > width * 0.02 || height - cropH > height * 0.02;
 
   if (!hasDiff) {
     return {
       dataUrl: sourceCanvas.toDataURL('image/png'),
       widthPx: width,
       heightPx: height,
+      trimBoxNorm: fullBox,
       hasDiff: false,
     };
   }
@@ -114,6 +107,7 @@ export function trimCanvasWhitespace(
       dataUrl: sourceCanvas.toDataURL('image/png'),
       widthPx: width,
       heightPx: height,
+      trimBoxNorm: fullBox,
       hasDiff: false,
     };
   }
@@ -125,16 +119,47 @@ export function trimCanvasWhitespace(
     dataUrl: out.toDataURL('image/png'),
     widthPx: cropW,
     heightPx: cropH,
+    trimBoxNorm: {
+      x: sx / width,
+      y: sy / height,
+      w: cropW / width,
+      h: cropH / height,
+    },
     hasDiff: true,
   };
 }
 
 /**
- * Re-runs white-border auto-trim on an existing MediaAsset with a new threshold.
+ * Generates a pure black-and-white high-contrast PNG for sharp laser/thermal barcode printing.
+ */
+export async function renderBwThresholdDataUrl(
+  sourceDataUrl: string,
+  threshold = DEFAULT_BW_THRESHOLD
+): Promise<string> {
+  const img = await loadImage(sourceDataUrl);
+  const canvas = document.createElement('canvas');
+  canvas.width = img.naturalWidth || img.width;
+  canvas.height = img.naturalHeight || img.height;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return sourceDataUrl;
+
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(img, 0, 0);
+
+  const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  applyThresholdToRgba(imgData.data, threshold);
+  ctx.putImageData(imgData, 0, 0);
+  return canvas.toDataURL('image/png');
+}
+
+/**
+ * Re-runs white-border auto-trim with custom threshold and padding (mm).
  */
 export async function retrimMediaAsset(
   media: MediaAsset,
-  threshold: number
+  threshold: number,
+  paddingMm: number = media.trimPaddingMm ?? DEFAULT_TRIM_PADDING_MM
 ): Promise<MediaAsset> {
   const img = await loadImage(media.rawDataUrl);
   const canvas = document.createElement('canvas');
@@ -146,28 +171,34 @@ export async function retrimMediaAsset(
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   ctx.drawImage(img, 0, 0);
 
-  const pxPerMm = media.rawWidthPx / media.naturalWidthMm;
-  const padPx = Math.max(4, Math.round(pxPerMm * 1.2));
+  const pxPerMm = media.rawWidthPx / Math.max(0.1, media.naturalWidthMm);
+  const padPx = Math.max(0, Math.round(pxPerMm * Math.max(0, paddingMm)));
   const trimmed = trimCanvasWhitespace(canvas, threshold, padPx);
 
-  return {
+  const updated: MediaAsset = {
     ...media,
     trimmedDataUrl: trimmed.dataUrl,
     trimmedWidthPx: trimmed.widthPx,
     trimmedHeightPx: trimmed.heightPx,
     trimmedWidthMm: round1(trimmed.widthPx / pxPerMm),
     trimmedHeightMm: round1(trimmed.heightPx / pxPerMm),
+    trimBoxNorm: trimmed.trimBoxNorm,
     hasTrimmedDiff: trimmed.hasDiff,
     trimThreshold: threshold,
+    trimPaddingMm: round1(Math.max(0, paddingMm)),
+    bwDataUrl: undefined,
   };
+
+  if (media.bwDataUrl && media.bwThreshold !== undefined) {
+    updated.bwDataUrl = await renderBwThresholdDataUrl(trimmed.dataUrl, media.bwThreshold);
+  }
+  return updated;
 }
 
-/**
- * Loads an image file (PNG, JPG, WebP, etc.) into a MediaAsset with trimmed preview.
- */
 export async function loadImageFile(
   file: File,
-  trimThreshold = 246
+  trimThreshold = 246,
+  paddingMm = DEFAULT_TRIM_PADDING_MM
 ): Promise<{ name: string; media: MediaAsset }> {
   const dataUrl = await new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
@@ -194,7 +225,7 @@ export async function loadImageFile(
   const naturalWidthMm = round1(widthPx * mmPerPx);
   const naturalHeightMm = round1(heightPx * mmPerPx);
   const pxPerMm = widthPx / Math.max(naturalWidthMm, 0.1);
-  const padPx = Math.max(4, Math.round(pxPerMm * 1.2));
+  const padPx = Math.max(0, Math.round(pxPerMm * Math.max(0, paddingMm)));
 
   const rawDataUrl = canvas.toDataURL('image/png');
   const trimmed = trimCanvasWhitespace(canvas, trimThreshold, padPx);
@@ -212,21 +243,26 @@ export async function loadImageFile(
       trimmedHeightPx: trimmed.heightPx,
       trimmedWidthMm: round1(trimmed.widthPx / pxPerMm),
       trimmedHeightMm: round1(trimmed.heightPx / pxPerMm),
+      trimBoxNorm: trimmed.trimBoxNorm,
       hasTrimmedDiff: trimmed.hasDiff,
       trimThreshold,
+      trimPaddingMm: paddingMm,
     },
   };
 }
 
-/**
- * Renders every page of a PDF file to crisp high-DPI PNG MediaAssets with exact mm sizes.
- */
 export async function loadPdfFile(
   file: File,
-  trimThreshold = 246
+  trimThreshold = 246,
+  paddingMm = DEFAULT_TRIM_PADDING_MM
 ): Promise<Array<{ name: string; pageNumber: number; sourcePdf: string; media: MediaAsset }>> {
   const buffer = await file.arrayBuffer();
-  const loadingTask = getDocument({ data: new Uint8Array(buffer) });
+  const rawBytes = new Uint8Array(buffer);
+  // Keep a safe copy for lossless vector-native pdf-lib embedPdf export
+  const pdfKey = uid('pdfsrc');
+  registerPdfSourceBytes(pdfKey, rawBytes);
+
+  const loadingTask = getDocument({ data: rawBytes.slice() });
   const pdf = await loadingTask.promise;
 
   const results: Array<{ name: string; pageNumber: number; sourcePdf: string; media: MediaAsset }> = [];
@@ -238,7 +274,6 @@ export async function loadPdfFile(
     const naturalWidthMm = round1(vp1.width * PT_TO_MM);
     const naturalHeightMm = round1(vp1.height * PT_TO_MM);
 
-    // Choose high crisp scale (for razor-sharp barcodes) while keeping canvas bounded
     const maxDimPt = Math.max(vp1.width, vp1.height);
     const cappedScale = Math.min(
       Math.max(DEFAULT_PDF_RENDER_SCALE, 3.2),
@@ -258,7 +293,7 @@ export async function loadPdfFile(
     await page.render({ canvas, canvasContext: ctx, viewport }).promise;
 
     const pxPerMm = canvas.width / Math.max(naturalWidthMm, 0.1);
-    const padPx = Math.max(5, Math.round(pxPerMm * 1.2)); // ~1.2mm buffer around outer border
+    const padPx = Math.max(0, Math.round(pxPerMm * Math.max(0, paddingMm)));
     const rawDataUrl = canvas.toDataURL('image/png');
     const trimmed = trimCanvasWhitespace(canvas, trimThreshold, padPx);
 
@@ -277,8 +312,12 @@ export async function loadPdfFile(
         trimmedHeightPx: trimmed.heightPx,
         trimmedWidthMm: round1(trimmed.widthPx / pxPerMm),
         trimmedHeightMm: round1(trimmed.heightPx / pxPerMm),
+        trimBoxNorm: trimmed.trimBoxNorm,
         hasTrimmedDiff: trimmed.hasDiff,
         trimThreshold,
+        trimPaddingMm: paddingMm,
+        pdfKey,
+        pdfPageIndex: pageNum - 1,
       },
     });
   }

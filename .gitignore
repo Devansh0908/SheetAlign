@@ -33,3 +33,8 @@ desktop.ini
 .idea/
 *.swp
 *.swo
+
+# Local agent memory files
+AI_BRAIN.md
+AI_RULES.md
+SESSION_MEMORY.md

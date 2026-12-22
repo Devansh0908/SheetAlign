@@ -172,6 +172,104 @@ namespace SheetAlign
             }
         }
 
+        /// <summary>
+        /// Prunes stale runtime/&lt;hash&gt; directories and old Spool/Jobs PDFs (&gt;7 days or &gt;50 newest).
+        /// </summary>
+        internal static void CleanupOldArtifacts(string activeStamp)
+        {
+            try
+            {
+                string runtimeRoot = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "SheetAlign",
+                    "runtime"
+                );
+                if (Directory.Exists(runtimeRoot))
+                {
+                    foreach (string dir in Directory.GetDirectories(runtimeRoot))
+                    {
+                        string name = Path.GetFileName(dir);
+                        if (!string.Equals(name, activeStamp, StringComparison.OrdinalIgnoreCase))
+                        {
+                            try { Directory.Delete(dir, true); } catch { }
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            try
+            {
+                if (Directory.Exists(IncomingJobsDir))
+                {
+                    var files = new DirectoryInfo(IncomingJobsDir).GetFiles("*.pdf");
+                    Array.Sort(files, (a, b) => b.LastWriteTimeUtc.CompareTo(a.LastWriteTimeUtc));
+                    DateTime cutoff = DateTime.UtcNow.AddDays(-7);
+                    for (int i = 0; i < files.Length; i++)
+                    {
+                        if (i >= 50 || files[i].LastWriteTimeUtc < cutoff)
+                        {
+                            try { files[i].Delete(); } catch { }
+                        }
+                    }
+                }
+            }
+            catch { }
+        }
+
+        /// <summary>
+        /// Generates a minimal valid PDF test label into the spool folder to verify capture end-to-end.
+        /// </summary>
+        internal static string WriteSyntheticTestJobPdf()
+        {
+            Directory.CreateDirectory(SpoolDir);
+            string pdfPath = Path.Combine(SpoolDir, "incoming.pdf");
+            string content =
+                "BT /F1 18 Tf 40 220 Td (SheetAlign Test Job) Tj " +
+                "0 -26 Td /F1 11 Tf (Virtual Printer Spool Pipeline OK) Tj " +
+                "0 -20 Td (Exact 100% Scale Ready) Tj ET\n";
+            int len = Encoding.ASCII.GetByteCount(content);
+            var sb = new StringBuilder();
+            sb.Append("%PDF-1.4\n");
+            var offsets = new List<int>();
+            Action<string> obj = (body) =>
+            {
+                offsets.Add(Encoding.ASCII.GetByteCount(sb.ToString()));
+                sb.Append(offsets.Count).Append(" 0 obj\n").Append(body).Append("\nendobj\n");
+            };
+            obj("<< /Type /Catalog /Pages 2 0 R >>");
+            obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+            obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 288 288] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>");
+            obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+            obj("<< /Length " + len + " >>\nstream\n" + content + "endstream");
+
+            int xrefPos = Encoding.ASCII.GetByteCount(sb.ToString());
+            sb.Append("xref\n0 ").Append(offsets.Count + 1).Append("\n");
+            sb.Append("0000000000 65535 f \n");
+            foreach (int off in offsets)
+                sb.Append(off.ToString("0000000000")).Append(" 00000 n \n");
+            sb.Append("trailer\n<< /Size ").Append(offsets.Count + 1).Append(" /Root 1 0 R >>\n");
+            sb.Append("startxref\n").Append(xrefPos).Append("\n%%EOF\n");
+
+            File.WriteAllBytes(pdfPath, Encoding.ASCII.GetBytes(sb.ToString()));
+            return pdfPath;
+        }
+
+        internal static bool IsSpoolWatcherRunning()
+        {
+            try
+            {
+                Mutex existing;
+                if (Mutex.TryOpenExisting("Local\\" + PipeName + "_SpoolWatcher", out existing))
+                {
+                    existing.Dispose();
+                    return true;
+                }
+            }
+            catch { }
+            return false;
+        }
+
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static string CheckWebView2Version()
         {
@@ -351,6 +449,7 @@ namespace SheetAlign
             _appDir = Path.Combine(baseDir, "app");
 
             Directory.CreateDirectory(_runtimeDir);
+            CleanupOldArtifacts(stamp);
 
             string loaderPath = Path.Combine(_runtimeDir, "WebView2Loader.dll");
             if (!File.Exists(loaderPath))
@@ -579,12 +678,27 @@ namespace SheetAlign
                     }
                 }
 
+                int spoolJobCount = 0;
+                try
+                {
+                    if (Directory.Exists(Program.IncomingJobsDir))
+                        spoolJobCount = Directory.GetFiles(Program.IncomingJobsDir, "*.pdf").Length;
+                }
+                catch { }
+
                 var msg = new
                 {
                     type = "printers",
                     printers = list,
                     defaultPrinter = defaultPrinter,
-                    hasVirtualPrinter = hasVirtualPrinter
+                    hasVirtualPrinter = hasVirtualPrinter,
+                    virtualPrinterStatus = new
+                    {
+                        installed = hasVirtualPrinter,
+                        watcherRunning = Program.IsSpoolWatcherRunning(),
+                        spoolJobCount = spoolJobCount,
+                        spoolDir = Program.SpoolDir
+                    }
                 };
                 _webView.CoreWebView2.PostWebMessageAsJson(_json.Serialize(msg));
             }
@@ -723,6 +837,28 @@ namespace SheetAlign
                         else if (type == "systemPrint")
                         {
                             core.ShowPrintUI(CoreWebView2PrintDialogKind.System);
+                        }
+                        else if (type == "sendTestJob")
+                        {
+                            try
+                            {
+                                Program.WriteSyntheticTestJobPdf();
+                                core.PostWebMessageAsJson(_json.Serialize(new
+                                {
+                                    type = "testJobResult",
+                                    ok = true,
+                                    message = "Test PDF dropped into spool folder — capturing now..."
+                                }));
+                            }
+                            catch (Exception ex)
+                            {
+                                core.PostWebMessageAsJson(_json.Serialize(new
+                                {
+                                    type = "testJobResult",
+                                    ok = false,
+                                    message = ex.Message
+                                }));
+                            }
                         }
                     }
                     catch { }
