@@ -101,7 +101,7 @@ export const PdfImportModal: React.FC<PdfImportModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/55 backdrop-blur-[2px] flex items-center justify-center p-4 anim-backdrop"
+      className="app-chrome fixed inset-0 z-50 bg-black/55 backdrop-blur-[2px] flex items-center justify-center p-4 anim-backdrop"
       onClick={onCancel}
     >
       <div

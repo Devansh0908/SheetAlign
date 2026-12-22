@@ -730,7 +730,7 @@ namespace SheetAlign
                 s.MarginLeft = 0.0;
                 s.MarginRight = 0.0;
                 s.ShouldPrintHeaderAndFooter = false;
-                s.ShouldPrintBackgrounds = true;
+                s.ShouldPrintBackgrounds = false;
 
                 // Exact physical paper size (mm -> inches)
                 if (req.ContainsKey("widthMm") && req.ContainsKey("heightMm"))
