@@ -7,6 +7,7 @@ dist-ssr/
 share/
 build/dist.zip
 build/webview2/
+*.tsbuildinfo
 
 # Logs & temp files
 *.log
