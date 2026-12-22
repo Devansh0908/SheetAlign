@@ -1,0 +1,494 @@
+@import "tailwindcss";
+
+/* ──────────────────────────────────────────────────────────
+   Industry-Grade Neutral Monochrome Design Tokens
+   Zero tints, zero gradients, zero bright/funky colors.
+   ────────────────────────────────────────────────────────── */
+:root,
+[data-theme="light"] {
+  --bg-desk: #efefef;
+  --dot-desk: rgba(0, 0, 0, 0.14);
+  --bg-panel: #ffffff;
+  --bg-subtle: #f4f4f4;
+  --bg-hover: #eaeaea;
+  --bg-active: #e0e0e0;
+  --border: #e0e0e0;
+  --border-strong: #c2c2c2;
+  --text-primary: #111111;
+  --text-secondary: #4d4d4d;
+  --text-muted: #737373;
+  --btn-primary-bg: #111111;
+  --btn-primary-hover: #262626;
+  --btn-primary-fg: #ffffff;
+  --sheet-shadow: 0 10px 30px rgba(0, 0, 0, 0.12), 0 1px 4px rgba(0, 0, 0, 0.08);
+  --sheet-ring: rgba(0, 0, 0, 0.16);
+  --ruler-bg: #fafafa;
+  --ruler-tick: #737373;
+  --ruler-label: #525252;
+  --switch-off: #d4d4d4;
+  --switch-on: #111111;
+  --switch-thumb: #ffffff;
+  --danger: #991b1b;
+  --danger-bg: rgba(153, 27, 27, 0.08);
+  --danger-border: rgba(153, 27, 27, 0.45);
+  --danger-hatch-a: rgba(153, 27, 27, 0.14);
+  --danger-hatch-b: rgba(153, 27, 27, 0.03);
+  --scrollbar-thumb: rgba(0, 0, 0, 0.16);
+  --scrollbar-thumb-hover: rgba(0, 0, 0, 0.30);
+}
+
+[data-theme="dark"] {
+  --bg-desk: #101012;
+  --dot-desk: rgba(255, 255, 255, 0.11);
+  --bg-panel: #18181a;
+  --bg-subtle: #202023;
+  --bg-hover: #28282c;
+  --bg-active: #323236;
+  --border: #2a2a2e;
+  --border-strong: #44444a;
+  --text-primary: #f3f3f4;
+  --text-secondary: #b0b0b6;
+  --text-muted: #7c7c84;
+  --btn-primary-bg: #f3f3f4;
+  --btn-primary-hover: #dcdce0;
+  --btn-primary-fg: #111113;
+  --sheet-shadow: 0 20px 55px rgba(0, 0, 0, 0.65), 0 2px 10px rgba(0, 0, 0, 0.45);
+  --sheet-ring: rgba(255, 255, 255, 0.12);
+  --ruler-bg: #1c1c1f;
+  --ruler-tick: #787880;
+  --ruler-label: #a0a0a8;
+  --switch-off: #34343a;
+  --switch-on: #f3f3f4;
+  --switch-thumb: #141416;
+  --danger: #dc2626;
+  --danger-bg: rgba(220, 38, 38, 0.12);
+  --danger-border: rgba(220, 38, 38, 0.5);
+  --danger-hatch-a: rgba(185, 28, 28, 0.18);
+  --danger-hatch-b: rgba(185, 28, 28, 0.04);
+  --scrollbar-thumb: rgba(255, 255, 255, 0.14);
+  --scrollbar-thumb-hover: rgba(255, 255, 255, 0.28);
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    background: var(--bg-desk);
+    color: var(--text-primary);
+    font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    transition: background-color 220ms cubic-bezier(0.2, 0, 0, 1), color 220ms ease;
+  }
+
+  /* Completely remove ugly native scrollbar arrow buttons everywhere */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb) transparent;
+  }
+  *::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  *::-webkit-scrollbar-button {
+    display: none !important;
+    width: 0 !important;
+    height: 0 !important;
+  }
+  *::-webkit-scrollbar-corner {
+    background: transparent !important;
+  }
+  *::-webkit-scrollbar-track {
+    background: transparent !important;
+  }
+  *::-webkit-scrollbar-thumb {
+    background-color: var(--scrollbar-thumb);
+    border-radius: 999px;
+    transition: background-color 150ms ease;
+  }
+  *::-webkit-scrollbar-thumb:hover {
+    background-color: var(--scrollbar-thumb-hover);
+  }
+
+  /* Completely hide ugly native number spinner arrows everywhere */
+  input[type="number"]::-webkit-inner-spin-button,
+  input[type="number"]::-webkit-outer-spin-button {
+    -webkit-appearance: none !important;
+    appearance: none !important;
+    display: none !important;
+    margin: 0 !important;
+  }
+  input[type="number"] {
+    -moz-appearance: textfield !important;
+    appearance: textfield !important;
+  }
+
+  /* Clean native select reset */
+  select {
+    -webkit-appearance: none;
+    appearance: none;
+  }
+
+  /* Crisp monochrome range sliders with animated thumb hover */
+  input[type="range"] {
+    -webkit-appearance: none;
+    appearance: none;
+    background: transparent;
+    cursor: pointer;
+    height: 16px;
+  }
+  input[type="range"]::-webkit-slider-runnable-track {
+    height: 3px;
+    border-radius: 999px;
+    background: var(--border-strong);
+    transition: background-color 150ms ease;
+  }
+  input[type="range"]::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 12px;
+    height: 12px;
+    margin-top: -4.5px;
+    border-radius: 999px;
+    background: var(--text-primary);
+    border: 2px solid var(--bg-panel);
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+    transition: transform 140ms cubic-bezier(0.2, 0, 0, 1);
+  }
+  input[type="range"]:hover::-webkit-slider-thumb {
+    transform: scale(1.18);
+  }
+  input[type="range"]:active::-webkit-slider-thumb {
+    transform: scale(1.06);
+  }
+}
+
+/* ── Semantic Monochrome Components ── */
+.sa-panel {
+  background-color: var(--bg-panel);
+  border-color: var(--border);
+  color: var(--text-primary);
+  transition: background-color 220ms cubic-bezier(0.2, 0, 0, 1), border-color 220ms ease;
+}
+
+.sa-subtle {
+  background-color: var(--bg-subtle);
+  border-color: var(--border);
+}
+
+.sa-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+  border: 1px solid var(--border);
+  background-color: var(--bg-panel);
+  color: var(--text-primary);
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1),
+    border-color 140ms cubic-bezier(0.2, 0, 0, 1),
+    color 140ms cubic-bezier(0.2, 0, 0, 1),
+    transform 120ms cubic-bezier(0.2, 0, 0, 1),
+    box-shadow 140ms ease,
+    opacity 140ms ease;
+}
+.sa-btn:hover:not(:disabled) {
+  background-color: var(--bg-hover);
+  border-color: var(--border-strong);
+  transform: translateY(-0.5px);
+}
+.sa-btn:active:not(:disabled) {
+  transform: translateY(0) scale(0.972);
+  background-color: var(--bg-active);
+}
+.sa-btn:disabled {
+  opacity: 0.36;
+  cursor: default;
+}
+
+.sa-btn-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+  border: 1px solid var(--btn-primary-bg);
+  background-color: var(--btn-primary-bg);
+  color: var(--btn-primary-fg);
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1),
+    transform 120ms cubic-bezier(0.2, 0, 0, 1),
+    box-shadow 160ms ease,
+    opacity 140ms ease;
+}
+.sa-btn-primary:hover:not(:disabled) {
+  background-color: var(--btn-primary-hover);
+  transform: translateY(-0.5px);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18);
+}
+.sa-btn-primary:active:not(:disabled) {
+  transform: translateY(0) scale(0.972);
+  box-shadow: none;
+}
+.sa-btn-primary:disabled {
+  opacity: 0.36;
+  cursor: default;
+}
+
+.sa-btn-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: background-color 130ms ease, color 130ms ease, transform 120ms cubic-bezier(0.2, 0, 0, 1), opacity 130ms ease;
+}
+.sa-btn-icon:hover:not(:disabled) {
+  background-color: var(--bg-hover);
+  color: var(--text-primary);
+}
+.sa-btn-icon:active:not(:disabled) {
+  transform: scale(0.91);
+}
+.sa-btn-icon:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+
+.sa-input {
+  background-color: var(--bg-subtle);
+  border: 1px solid var(--border);
+  color: var(--text-primary);
+  border-radius: 5px;
+  font-size: 11.5px;
+  transition: border-color 150ms ease, background-color 150ms ease, box-shadow 150ms ease;
+}
+.sa-input:hover {
+  border-color: var(--border-strong);
+}
+.sa-input:focus {
+  outline: none;
+  border-color: var(--text-primary);
+  background-color: var(--bg-panel);
+  box-shadow: 0 0 0 2px rgba(128, 128, 136, 0.18);
+}
+
+.sa-segment {
+  background-color: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 2px;
+}
+
+.sa-segment-btn {
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: background-color 160ms cubic-bezier(0.2, 0, 0, 1),
+    color 160ms ease,
+    box-shadow 160ms ease,
+    transform 100ms ease;
+}
+.sa-segment-btn:hover {
+  color: var(--text-primary);
+}
+.sa-segment-btn:active {
+  transform: scale(0.96);
+}
+.sa-segment-btn[data-active="true"] {
+  background-color: var(--bg-panel);
+  color: var(--text-primary);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.16);
+}
+
+/* Smooth animated sliding pill switch */
+.sa-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 28px;
+  height: 16px;
+  border-radius: 999px;
+  background-color: var(--switch-off);
+  transition: background-color 180ms cubic-bezier(0.2, 0, 0, 1);
+  flex-shrink: 0;
+  cursor: pointer;
+}
+.sa-switch[data-checked="true"] {
+  background-color: var(--switch-on);
+}
+.sa-switch-thumb {
+  position: absolute;
+  left: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 999px;
+  background-color: #ffffff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+  transition: transform 200ms cubic-bezier(0.34, 1.4, 0.5, 1), background-color 180ms ease;
+}
+[data-theme="dark"] .sa-switch[data-checked="true"] .sa-switch-thumb {
+  background-color: #141416;
+}
+.sa-switch[data-checked="true"] .sa-switch-thumb {
+  transform: translateX(12px);
+}
+
+.desk-bg {
+  background-color: var(--bg-desk);
+  background-image: radial-gradient(var(--dot-desk) 1px, transparent 1px);
+  background-size: 16px 16px;
+  transition: background-color 220ms ease;
+}
+
+.used-zone-hatch {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    var(--danger-hatch-a),
+    var(--danger-hatch-a) 6px,
+    var(--danger-hatch-b) 6px,
+    var(--danger-hatch-b) 12px
+  );
+}
+
+/* ── Eye-pleasing Micro-Animations ── */
+@keyframes sheet-enter {
+  from {
+    opacity: 0.88;
+    transform: translateY(6px) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes item-enter {
+  from {
+    opacity: 0;
+    transform: scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes row-enter {
+  from {
+    opacity: 0;
+    transform: translateX(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes toast-enter {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes modal-enter {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.968);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes backdrop-enter {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes subtle-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.72; }
+}
+
+@keyframes bar-indeterminate {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(300%); }
+}
+
+.anim-sheet { animation: sheet-enter 200ms cubic-bezier(0.2, 0, 0, 1); }
+.anim-item-in { animation: item-enter 190ms cubic-bezier(0.2, 0, 0, 1); }
+.anim-row-in { animation: row-enter 160ms cubic-bezier(0.2, 0, 0, 1); }
+.anim-toast { animation: toast-enter 200ms cubic-bezier(0.2, 0, 0, 1); }
+.anim-modal { animation: modal-enter 200ms cubic-bezier(0.2, 0, 0, 1); }
+.anim-backdrop { animation: backdrop-enter 150ms ease; }
+.anim-pulse { animation: subtle-pulse 1.6s ease-in-out infinite; }
+.anim-bar-loading { animation: bar-indeterminate 1.1s cubic-bezier(0.4, 0, 0.2, 1) infinite; }
+
+@media (prefers-reduced-motion: reduce) {
+  .anim-sheet,
+  .anim-item-in,
+  .anim-row-in,
+  .anim-toast,
+  .anim-modal,
+  .anim-backdrop,
+  .anim-pulse,
+  .anim-bar-loading {
+    animation: none !important;
+  }
+}
+
+/* Dedicated 1:1 physical print container */
+.print-only-root {
+  display: none;
+}
+
+@media print {
+  html,
+  body,
+  #root {
+    height: auto !important;
+    width: auto !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+  }
+
+  .app-chrome {
+    display: none !important;
+  }
+
+  .print-only-root {
+    display: block !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  .print-page {
+    break-after: page;
+    page-break-after: always;
+  }
+  .print-page:last-child {
+    break-after: auto;
+    page-break-after: auto;
+  }
+}

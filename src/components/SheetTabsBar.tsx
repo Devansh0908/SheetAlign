@@ -1,0 +1,92 @@
+import React from 'react';
+import { Copy, Plus, X } from 'lucide-react';
+import { SheetPage } from '../types';
+
+interface SheetTabsBarProps {
+  pages: SheetPage[];
+  activePageId: string;
+  onSelectPage: (id: string) => void;
+  onAddPage: () => void;
+  onDuplicatePage: (id: string) => void;
+  onDeletePage: (id: string) => void;
+}
+
+export const SheetTabsBar: React.FC<SheetTabsBarProps> = ({
+  pages,
+  activePageId,
+  onSelectPage,
+  onAddPage,
+  onDuplicatePage,
+  onDeletePage,
+}) => {
+  const totalItems = pages.reduce((sum, p) => sum + p.items.length, 0);
+
+  return (
+    <footer className="app-chrome h-9 shrink-0 sa-panel border-t px-2.5 flex items-center justify-between gap-2 select-none z-20">
+      <div className="flex items-center gap-1 overflow-x-auto min-w-0 py-1">
+        {pages.map((page, idx) => {
+          const active = page.id === activePageId;
+          return (
+            <div
+              key={page.id}
+              onClick={() => onSelectPage(page.id)}
+              className={`group inline-flex items-center gap-1.5 h-6.5 px-2.5 rounded border text-[11px] font-medium cursor-pointer transition shrink-0 ${
+                active
+                  ? 'bg-[var(--btn-primary-bg)] border-[var(--btn-primary-bg)] text-[var(--btn-primary-fg)]'
+                  : 'bg-[var(--bg-subtle)] border-[var(--border)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              <span>{page.name || `Sheet ${idx + 1}`}</span>
+              <span
+                className={`text-[9.5px] tabular-nums ${
+                  active ? 'opacity-70' : 'text-[var(--text-muted)]'
+                }`}
+              >
+                {page.items.length}
+              </span>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onDuplicatePage(page.id);
+                }}
+                className="opacity-0 group-hover:opacity-80 hover:!opacity-100 transition cursor-pointer"
+                title="Duplicate sheet"
+              >
+                <Copy className="w-2.5 h-2.5" />
+              </button>
+              {pages.length > 1 && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onDeletePage(page.id);
+                  }}
+                  className="opacity-0 group-hover:opacity-80 hover:!opacity-100 transition cursor-pointer"
+                  title="Delete sheet"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+          );
+        })}
+
+        <button
+          type="button"
+          onClick={onAddPage}
+          className="sa-btn h-6.5 px-2 text-[11px] shrink-0"
+          title="Add a new blank sheet"
+        >
+          <Plus className="w-3 h-3" />
+          New Sheet
+        </button>
+      </div>
+
+      <div className="text-[10.5px] text-[var(--text-muted)] tabular-nums shrink-0 hidden sm:block">
+        {pages.length} {pages.length === 1 ? 'sheet' : 'sheets'} · {totalItems}{' '}
+        {totalItems === 1 ? 'item' : 'items'}
+      </div>
+    </footer>
+  );
+};
