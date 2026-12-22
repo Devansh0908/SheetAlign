@@ -20,6 +20,9 @@ pnpm-debug.log*
 .env
 .env.*
 !.env.example
+AI_BRAIN.md
+AI_RULES.md
+SESSION_MEMORY.md
 
 # OS / Editor
 .DS_Store
