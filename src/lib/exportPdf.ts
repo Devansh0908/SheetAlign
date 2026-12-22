@@ -1,5 +1,5 @@
 import { degrees, PDFDocument, PDFEmbeddedPage, rgb, StandardFonts } from 'pdf-lib';
-import { GuideSettings, SheetConfig, SheetItem, SheetPage } from '../types';
+import { AppSettings, GuideSettings, SheetConfig, SheetItem, SheetPage } from '../types';
 import { getActiveDataUrl, hasCrop, MM_TO_PT, normalizeCrop } from './units';
 import { getPdfSourceBytes } from './pdfCache';
 
@@ -93,16 +93,7 @@ async function renderCroppedDataUrl(item: SheetItem): Promise<{
   };
 }
 
-/**
- * Computes exact visible placement (accounting for manual crop insets) inside rotated coords.
- */
-function computeVisibleBox(item: SheetItem): {
-  xMm: number;
-  yMm: number;
-  widthMm: number;
-  heightMm: number;
-  cropFrac: { left: number; right: number; top: number; bottom: number };
-} {
+function computeVisibleBox(item: SheetItem) {
   if (!hasCrop(item.crop)) {
     return {
       xMm: item.xMm,
@@ -134,14 +125,14 @@ function computeVisibleBox(item: SheetItem): {
 }
 
 export interface ExportOptions {
-  /** Optional map of pdfKey -> raw PDF bytes (used by automated tests or external callers) */
   pdfBytesMap?: Map<string, Uint8Array>;
+  settings?: Partial<AppSettings>;
 }
 
 /**
- * Exports one or more SheetPages into a single exact-physical-size PDF.
- * Vector PDF items are embedded natively via pdf-lib embedPage() for infinite sharpness
- * (unless Crisp B&W pixel threshold mode is enabled, in which case the B&W PNG is used).
+ * Exports SheetPages into an exact-physical-size vector PDF.
+ * Supports vector-native embedPage, whiteout rects, drawings, stamps, QR/barcodes,
+ * printer calibration offsets, ink saver, watermark, and sheet footers.
  */
 export async function exportSheetsToPdf(
   sheet: SheetConfig,
@@ -159,16 +150,46 @@ export async function exportSheetsToPdf(
   const srcDocCache = new Map<string, PDFDocument>();
   const embeddedPdfPageCache = new Map<string, PDFEmbeddedPage>();
 
+  const offXMm = options?.settings?.printerOffsetXMm ?? 0;
+  const offYMm = options?.settings?.printerOffsetYMm ?? 0;
+  const inkSaver = Boolean(options?.settings?.inkSaver);
+  const inkMult = inkSaver ? 0.65 : 1;
+  const watermarkText = (options?.settings?.watermarkText ?? '').trim();
+  const footerEnabled = Boolean(options?.settings?.footerEnabled);
+  const footerPrefix = (options?.settings?.footerPrefix ?? '').trim();
+
   const lookupPdfBytes = (pdfKey?: string): Uint8Array | undefined => {
     if (!pdfKey) return undefined;
     return options?.pdfBytesMap?.get(pdfKey) ?? getPdfSourceBytes(pdfKey);
   };
 
-  for (const sheetPage of pages) {
+  for (let pIdx = 0; pIdx < pages.length; pIdx++) {
+    const sheetPage = pages[pIdx];
     const page = pdfDoc.addPage([pageWidthPt, pageHeightPt]);
 
-    for (const item of sheetPage.items) {
-      const opacity = Math.max(0.1, Math.min(1, item.opacity ?? 1));
+    if (watermarkText) {
+      const wSize = 44;
+      const tw = fontBold.widthOfTextAtSize(watermarkText, wSize);
+      const rad = Math.PI / 4;
+      const bl = rotateVec(-tw / 2, -wSize / 3, rad);
+      page.drawText(watermarkText, {
+        x: pageWidthPt / 2 + bl.x,
+        y: pageHeightPt / 2 + bl.y,
+        size: wSize,
+        font: fontBold,
+        color: rgb(0, 0, 0),
+        opacity: 0.08,
+        rotate: degrees(45),
+      });
+    }
+
+    for (const rawItem of sheetPage.items) {
+      const item: SheetItem = {
+        ...rawItem,
+        xMm: rawItem.xMm + offXMm,
+        yMm: rawItem.yMm + offYMm,
+      };
+      const opacity = Math.max(0.1, Math.min(1, (item.opacity ?? 1) * (item.kind === 'rect' ? 1 : inkMult)));
       const thetaDeg = -item.rotation;
       const thetaRad = (thetaDeg * Math.PI) / 180;
 
@@ -187,8 +208,6 @@ export async function exportSheetsToPdf(
             const srcPage = srcDoc.getPage(pageIdx);
             const { width: srcW, height: srcH } = srcPage.getSize();
             const vis = computeVisibleBox(item);
-
-            // Base box inside source page (normalized 0..1 from top-left)
             const trim =
               item.autoTrim && item.media.hasTrimmedDiff && item.media.trimBoxNorm
                 ? item.media.trimBoxNorm
@@ -199,7 +218,6 @@ export async function exportSheetsToPdf(
             const normTop = trim.y + vis.cropFrac.top * trim.h;
             const normBottom = trim.y + (1 - vis.cropFrac.bottom) * trim.h;
 
-            // Convert top-left normalized box -> PDF bottom-left boundingBox (pt)
             const leftPt = Math.max(0, normLeft * srcW);
             const rightPt = Math.min(srcW, normRight * srcW);
             const topPt = Math.min(srcH, (1 - normTop) * srcH);
@@ -238,7 +256,7 @@ export async function exportSheetsToPdf(
         }
       }
 
-      if (item.kind === 'image' || item.kind === 'pdf') {
+      if (item.kind === 'image' || item.kind === 'pdf' || item.kind === 'qr' || item.kind === 'barcode') {
         const prepared = await renderCroppedDataUrl(item);
         if (!prepared.dataUrl) continue;
 
@@ -264,12 +282,112 @@ export async function exportSheetsToPdf(
         });
 
         drawFinishingMarks(page, cxPt, cyPt, wPt, hPt, thetaDeg, thetaRad, guides);
-      } else if (item.kind === 'text' && item.text) {
-        const wPt = item.widthMm * MM_TO_PT;
-        const hPt = item.heightMm * MM_TO_PT;
-        const cxPt = (item.xMm + item.widthMm / 2) * MM_TO_PT;
-        const cyPt = pageHeightPt - (item.yMm + item.heightMm / 2) * MM_TO_PT;
+        continue;
+      }
 
+      const wPt = item.widthMm * MM_TO_PT;
+      const hPt = item.heightMm * MM_TO_PT;
+      const cxPt = (item.xMm + item.widthMm / 2) * MM_TO_PT;
+      const cyPt = pageHeightPt - (item.yMm + item.heightMm / 2) * MM_TO_PT;
+      const blOffset = rotateVec(-wPt / 2, -hPt / 2, thetaRad);
+
+      if (item.kind === 'rect') {
+        const fc = hexToRgb(item.fillColor ?? '#ffffff');
+        const hasStroke = (item.strokeWidthMm ?? 0) > 0;
+        const sc = hexToRgb(item.strokeColor ?? '#111111');
+        page.drawRectangle({
+          x: cxPt + blOffset.x,
+          y: cyPt + blOffset.y,
+          width: wPt,
+          height: hPt,
+          color: rgb(fc.r, fc.g, fc.b),
+          borderColor: hasStroke ? rgb(sc.r, sc.g, sc.b) : undefined,
+          borderWidth: hasStroke ? (item.strokeWidthMm ?? 0.4) * MM_TO_PT : 0,
+          rotate: degrees(thetaDeg),
+          opacity: item.opacity ?? 1,
+        });
+        continue;
+      }
+
+      if (item.kind === 'stamp') {
+        const col = hexToRgb(item.color ?? '#111111');
+        const label = item.text ?? item.stampKind ?? 'STAMP';
+        page.drawRectangle({
+          x: cxPt + blOffset.x,
+          y: cyPt + blOffset.y,
+          width: wPt,
+          height: hPt,
+          borderColor: rgb(col.r, col.g, col.b),
+          borderWidth: 0.85 * MM_TO_PT,
+          rotate: degrees(thetaDeg),
+          opacity,
+        });
+        const maxSizeByH = hPt * 0.52;
+        const maxSizeByW = (wPt * 0.86) / Math.max(1, fontBold.widthOfTextAtSize(label, 1));
+        const sizePt = Math.max(6, Math.min(maxSizeByH, maxSizeByW));
+        const textW = fontBold.widthOfTextAtSize(label, sizePt);
+        const pos = rotateVec(-textW / 2, -sizePt * 0.34, thetaRad);
+        page.drawText(label, {
+          x: cxPt + pos.x,
+          y: cyPt + pos.y,
+          size: sizePt,
+          font: fontBold,
+          color: rgb(col.r, col.g, col.b),
+          rotate: degrees(thetaDeg),
+          opacity,
+        });
+        continue;
+      }
+
+      if (item.kind === 'draw' && item.points && item.points.length > 0) {
+        const col = hexToRgb(item.color ?? '#111111');
+        const strokePt = Math.max(0.5, (item.strokeWidthMm ?? 0.6) * MM_TO_PT);
+        const drawOpacity = item.drawKind === 'highlighter' ? opacity * 0.35 : opacity;
+
+        if (item.drawKind === 'ellipse') {
+          page.drawEllipse({
+            x: cxPt,
+            y: cyPt,
+            xScale: Math.max(1, wPt / 2),
+            yScale: Math.max(1, hPt / 2),
+            borderColor: rgb(col.r, col.g, col.b),
+            borderWidth: strokePt,
+            borderOpacity: drawOpacity,
+          });
+        } else {
+          for (let i = 1; i < item.points.length; i++) {
+            const p0 = item.points[i - 1];
+            const p1 = item.points[i];
+            const v0 = rotateVec((p0.x - 0.5) * wPt, (0.5 - p0.y) * hPt, thetaRad);
+            const v1 = rotateVec((p1.x - 0.5) * wPt, (0.5 - p1.y) * hPt, thetaRad);
+            page.drawLine({
+              start: { x: cxPt + v0.x, y: cyPt + v0.y },
+              end: { x: cxPt + v1.x, y: cyPt + v1.y },
+              thickness: strokePt,
+              color: rgb(col.r, col.g, col.b),
+              opacity: drawOpacity,
+            });
+          }
+          if (item.drawKind === 'arrow' && item.points.length >= 2) {
+            const p0 = item.points[item.points.length - 2];
+            const p1 = item.points[item.points.length - 1];
+            const x0 = (p0.x - 0.5) * wPt;
+            const y0 = (0.5 - p0.y) * hPt;
+            const x1 = (p1.x - 0.5) * wPt;
+            const y1 = (0.5 - p1.y) * hPt;
+            const ang = Math.atan2(y1 - y0, x1 - x0);
+            const head = 3.4 * MM_TO_PT;
+            const tip = rotateVec(x1, y1, thetaRad);
+            const wA = rotateVec(x1 - head * Math.cos(ang - 0.5), y1 - head * Math.sin(ang - 0.5), thetaRad);
+            const wB = rotateVec(x1 - head * Math.cos(ang + 0.5), y1 - head * Math.sin(ang + 0.5), thetaRad);
+            page.drawLine({ start: { x: cxPt + tip.x, y: cyPt + tip.y }, end: { x: cxPt + wA.x, y: cyPt + wA.y }, thickness: strokePt, color: rgb(col.r, col.g, col.b), opacity: drawOpacity });
+            page.drawLine({ start: { x: cxPt + tip.x, y: cyPt + tip.y }, end: { x: cxPt + wB.x, y: cyPt + wB.y }, thickness: strokePt, color: rgb(col.r, col.g, col.b), opacity: drawOpacity });
+          }
+        }
+        continue;
+      }
+
+      if (item.kind === 'text' && item.text) {
         const font = item.fontWeight === 'bold' ? fontBold : fontRegular;
         const sizePt = Math.max(6, item.fontSizePt ?? 12);
         const lineHeightPt = sizePt * 1.25;
@@ -295,6 +413,19 @@ export async function exportSheetsToPdf(
           });
         });
       }
+    }
+
+    if (footerEnabled) {
+      const text = `${footerPrefix ? `${footerPrefix} · ` : ''}Sheet ${pIdx + 1} of ${pages.length} · ${new Date().toLocaleDateString()}`;
+      const fs = 7.5;
+      const tw = fontRegular.widthOfTextAtSize(text, fs);
+      page.drawText(text, {
+        x: (pageWidthPt - tw) / 2,
+        y: 2.8 * MM_TO_PT,
+        size: fs,
+        font: fontRegular,
+        color: rgb(0.35, 0.35, 0.35),
+      });
     }
   }
 
@@ -346,20 +477,10 @@ function drawFinishingMarks(
     for (const [cx, cy, sx, sy] of corners) {
       const h1 = rotateVec(cx + sx * off, cy, thetaRad);
       const h2 = rotateVec(cx + sx * (off + len), cy, thetaRad);
-      page.drawLine({
-        start: { x: cxPt + h1.x, y: cyPt + h1.y },
-        end: { x: cxPt + h2.x, y: cyPt + h2.y },
-        thickness,
-        color: markColor,
-      });
+      page.drawLine({ start: { x: cxPt + h1.x, y: cyPt + h1.y }, end: { x: cxPt + h2.x, y: cyPt + h2.y }, thickness, color: markColor });
       const v1 = rotateVec(cx, cy + sy * off, thetaRad);
       const v2 = rotateVec(cx, cy + sy * (off + len), thetaRad);
-      page.drawLine({
-        start: { x: cxPt + v1.x, y: cyPt + v1.y },
-        end: { x: cxPt + v2.x, y: cyPt + v2.y },
-        thickness,
-        color: markColor,
-      });
+      page.drawLine({ start: { x: cxPt + v1.x, y: cyPt + v1.y }, end: { x: cxPt + v2.x, y: cyPt + v2.y }, thickness, color: markColor });
     }
   }
 }

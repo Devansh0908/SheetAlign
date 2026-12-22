@@ -1,7 +1,11 @@
 export type ThemeMode = 'dark' | 'light';
+export type DisplayUnit = 'mm' | 'cm' | 'in';
 export type PaperPresetId = 'a4' | 'a5' | 'letter' | 'legal' | 'label4x6' | 'custom';
 export type Orientation = 'portrait' | 'landscape';
-export type ItemKind = 'image' | 'pdf' | 'text';
+export type ItemKind = 'image' | 'pdf' | 'text' | 'rect' | 'draw' | 'stamp' | 'qr' | 'barcode';
+export type EditorTool = 'select' | 'text' | 'whiteout' | 'pen' | 'highlighter' | 'line' | 'arrow' | 'ellipse' | 'used-zone';
+export type DrawKind = 'pen' | 'highlighter' | 'line' | 'arrow' | 'ellipse';
+export type StampKind = 'PAID' | 'FRAGILE' | 'COD' | 'URGENT' | 'RETURN' | 'CONFIDENTIAL' | 'COPY' | 'DRAFT';
 export type TextAlign = 'left' | 'center' | 'right';
 export type SnapTarget = 'tl' | 'tr' | 'bl' | 'br' | 'center' | 'top' | 'bottom' | 'left' | 'right';
 export type GroupAlignMode = 'left' | 'center-h' | 'right' | 'top' | 'center-v' | 'bottom';
@@ -27,6 +31,19 @@ export interface GuideSettings {
   autoTrimOnUpload: boolean;
 }
 
+export interface AppSettings {
+  unit: DisplayUnit;
+  screenDpiScale: number; // 0.7..1.5 calibration multiplier for true 1:1 on-screen zoom
+  printerOffsetXMm: number; // -15..+15 mm feed skew compensation
+  printerOffsetYMm: number; // -15..+15 mm feed skew compensation
+  inkSaver: boolean; // reduces dense dark fills slightly for laser toner savings
+  watermarkText: string; // optional subtle sheet watermark
+  footerEnabled: boolean; // optional "Sheet 1 of N · Date" footer
+  footerPrefix: string;
+  autoSave: boolean;
+  onboardingDone: boolean;
+}
+
 export interface CropInsets {
   topMm: number;
   rightMm: number;
@@ -35,10 +52,10 @@ export interface CropInsets {
 }
 
 export interface NormalizedBox {
-  x: number; // 0..1 from left
-  y: number; // 0..1 from top
-  w: number; // 0..1 width
-  h: number; // 0..1 height
+  x: number;
+  y: number;
+  w: number;
+  h: number;
 }
 
 export interface MediaAsset {
@@ -52,16 +69,19 @@ export interface MediaAsset {
   trimmedHeightPx: number;
   trimmedWidthMm: number;
   trimmedHeightMm: number;
-  trimBoxNorm: NormalizedBox; // normalized crop region inside original page
+  trimBoxNorm: NormalizedBox;
   hasTrimmedDiff: boolean;
   trimThreshold: number;
   trimPaddingMm: number;
-  // Vector-native PDF reference (bytes cached in memory outside JSON serialization)
   pdfKey?: string;
-  pdfPageIndex?: number; // 0-based page index
-  // Crisp B&W threshold cache
+  pdfPageIndex?: number;
   bwDataUrl?: string;
   bwThreshold?: number;
+}
+
+export interface NormPoint {
+  x: number; // 0..1 within item box
+  y: number; // 0..1 within item box
 }
 
 export interface SheetItem {
@@ -76,20 +96,31 @@ export interface SheetItem {
   lockAspect: boolean;
   locked?: boolean;
   opacity?: number; // 0.1..1
-  // Media fields (image / pdf)
+  // Media fields (image / pdf / qr / barcode)
   autoTrim?: boolean;
   bwMode?: boolean;
-  bwThreshold?: number; // 80..240, default 185
+  bwThreshold?: number;
   crop?: CropInsets;
   media?: MediaAsset;
   sourcePdf?: string;
   pageNumber?: number;
-  // Text fields
+  // Text & Stamp fields
   text?: string;
   fontSizePt?: number;
   fontWeight?: 'normal' | 'bold';
   color?: string;
   textAlign?: TextAlign;
+  stampKind?: StampKind;
+  // Rect / Whiteout fields
+  fillColor?: string;
+  strokeColor?: string;
+  strokeWidthMm?: number;
+  // Draw fields (pen / highlighter / line / arrow / ellipse)
+  drawKind?: DrawKind;
+  points?: NormPoint[];
+  // Generator metadata
+  codeData?: string;
+  codeFormat?: 'qr' | 'CODE128' | 'EAN13';
 }
 
 export interface UsedZone {
@@ -116,7 +147,7 @@ export interface SnapLine {
 export interface Selection {
   type: 'item' | 'zone';
   id: string;
-  ids?: string[]; // populated for multi-item selection
+  ids?: string[];
 }
 
 export interface HistorySnapshot {
@@ -132,7 +163,7 @@ export interface ToastMessage {
 
 export interface LayoutProjectFile {
   format: 'sheetalign-layout';
-  version: 2 | 3;
+  version: 2 | 3 | 4;
   savedAt: string;
   sheet: SheetConfig;
   guides: GuideSettings;
@@ -143,9 +174,27 @@ export interface SheetPresetTemplate {
   id: string;
   name: string;
   builtIn?: boolean;
+  category?: 'sheet' | 'courier';
+  gridCount?: 2 | 4 | 6;
   sheet: SheetConfig;
   guides?: Partial<GuideSettings>;
   usedZones: Array<Omit<UsedZone, 'id'>>;
+}
+
+export interface SavedAsset {
+  id: string;
+  name: string;
+  dataUrl: string;
+  widthMm: number;
+  heightMm: number;
+}
+
+export interface JobHistoryEntry {
+  id: string;
+  name: string;
+  kind: 'pdf' | 'image';
+  pages?: number;
+  addedAt: string;
 }
 
 export interface VirtualPrinterStatus {

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Loader2, Lock, Printer, RefreshCw, X } from 'lucide-react';
+import { Image as ImageIcon, Loader2, Lock, Printer, RefreshCw, X } from 'lucide-react';
 import { SheetConfig, VirtualPrinterStatus } from '../types';
 import { CustomSelect, StepperInput, ToggleSwitch } from './Controls';
 import { isNativeDesktop } from '../lib/nativeBridge';
@@ -16,6 +16,7 @@ interface PrintModalProps {
   isPrinting: boolean;
   onRefreshPrinters: () => void;
   onSendTestJob: () => void;
+  onExportImage: (format: 'png' | 'jpeg', dpi: number) => void;
   onNativePrint: (opts: {
     printerName: string;
     copies: number;
@@ -39,6 +40,7 @@ export const PrintModal: React.FC<PrintModalProps> = ({
   isPrinting,
   onRefreshPrinters,
   onSendTestJob,
+  onExportImage,
   onNativePrint,
   onSystemPrint,
   onClose,
@@ -48,8 +50,9 @@ export const PrintModal: React.FC<PrintModalProps> = ({
   const [copies, setCopies] = useState(1);
   const [scalePct, setScalePct] = useState(100);
   const [grayscale, setGrayscale] = useState(false);
-  const [scope, setScope] = useState<'all' | 'current' | 'custom'>('all');
+  const [scope, setScope] = useState<'all' | 'current' | 'odd' | 'even' | 'custom'>('all');
   const [customRange, setCustomRange] = useState('');
+  const [imgDpi, setImgDpi] = useState<number>(300);
 
   useEffect(() => {
     if (open && native) {
@@ -67,9 +70,20 @@ export const PrintModal: React.FC<PrintModalProps> = ({
 
   if (!open) return null;
 
+  const oddPages = Array.from({ length: pageCount }, (_, i) => i + 1)
+    .filter((n) => n % 2 === 1)
+    .join(',');
+  const evenPages = Array.from({ length: pageCount }, (_, i) => i + 1)
+    .filter((n) => n % 2 === 0)
+    .join(',');
+
   const resolvedRange =
     scope === 'current'
       ? String(activePageIndex + 1)
+      : scope === 'odd'
+      ? oddPages
+      : scope === 'even'
+      ? evenPages
       : scope === 'custom'
       ? customRange.trim()
       : '';
@@ -155,36 +169,24 @@ export const PrintModal: React.FC<PrintModalProps> = ({
                 />
               </div>
 
-              {/* Sheet scope */}
+              {/* Sheet scope + Duplex Odd/Even helper */}
               {pageCount > 1 && (
                 <div className="space-y-1.5">
-                  <span className="text-[10px] text-[var(--text-muted)] block">Sheets to Print</span>
-                  <div className="grid grid-cols-3 gap-1 sa-segment">
-                    <button
-                      type="button"
-                      data-active={scope === 'all'}
-                      onClick={() => setScope('all')}
-                      className="sa-segment-btn h-6.5"
-                    >
-                      All ({pageCount})
-                    </button>
-                    <button
-                      type="button"
-                      data-active={scope === 'current'}
-                      onClick={() => setScope('current')}
-                      className="sa-segment-btn h-6.5"
-                    >
-                      Current (#{activePageIndex + 1})
-                    </button>
-                    <button
-                      type="button"
-                      data-active={scope === 'custom'}
-                      onClick={() => setScope('custom')}
-                      className="sa-segment-btn h-6.5"
-                    >
-                      Range
-                    </button>
+                  <span className="text-[10px] text-[var(--text-muted)] block">Sheets / Double-Sided Helper</span>
+                  <div className="grid grid-cols-5 gap-1 sa-segment">
+                    <button type="button" data-active={scope === 'all'} onClick={() => setScope('all')} className="sa-segment-btn h-6.5 text-[10px]">All</button>
+                    <button type="button" data-active={scope === 'current'} onClick={() => setScope('current')} className="sa-segment-btn h-6.5 text-[10px]">#{activePageIndex + 1}</button>
+                    <button type="button" data-active={scope === 'odd'} onClick={() => setScope('odd')} className="sa-segment-btn h-6.5 text-[10px]" title="Front side (odd pages)">Odd</button>
+                    <button type="button" data-active={scope === 'even'} onClick={() => setScope('even')} className="sa-segment-btn h-6.5 text-[10px]" title="Back side (even pages)">Even</button>
+                    <button type="button" data-active={scope === 'custom'} onClick={() => setScope('custom')} className="sa-segment-btn h-6.5 text-[10px]">Range</button>
                   </div>
+                  {(scope === 'odd' || scope === 'even') && (
+                    <p className="text-[10px] text-[var(--text-muted)] sa-subtle border rounded px-2 py-1 anim-row-in">
+                      {scope === 'odd'
+                        ? `Front side: prints sheets ${oddPages}. Flip stack along long edge, then print Even.`
+                        : `Back side: prints sheets ${evenPages || 'none'}.`}
+                    </p>
+                  )}
                   {scope === 'custom' && (
                     <input
                       type="text"
@@ -253,6 +255,26 @@ export const PrintModal: React.FC<PrintModalProps> = ({
               </p>
             </div>
           )}
+          {/* Export current sheet as high-DPI image */}
+          <div className="pt-2 border-t border-[var(--border)] flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <ImageIcon className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+              <span className="text-[10.5px] text-[var(--text-secondary)]">Image</span>
+              <select
+                value={imgDpi}
+                onChange={(e) => setImgDpi(Number(e.target.value))}
+                className="sa-input h-6 px-1.5 text-[10px] tabular-nums cursor-pointer"
+              >
+                <option value={150}>150 DPI</option>
+                <option value={300}>300 DPI</option>
+                <option value={600}>600 DPI</option>
+              </select>
+            </div>
+            <div className="flex items-center gap-1">
+              <button type="button" onClick={() => onExportImage('png', imgDpi)} className="sa-btn h-6.5 px-2 text-[10px]">PNG</button>
+              <button type="button" onClick={() => onExportImage('jpeg', imgDpi)} className="sa-btn h-6.5 px-2 text-[10px]">JPG</button>
+            </div>
+          </div>
         </div>
 
         <div className="px-5 py-3 border-t border-[var(--border)] flex items-center justify-between gap-2">

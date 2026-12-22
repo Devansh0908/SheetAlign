@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshot-dark.png" alt="SheetAlign dark monochrome workspace" width="900" />
+  <img src="docs/screenshot-v4.png" alt="SheetAlign v4 dark monochrome workspace" width="900" />
 </p>
 
 ---
@@ -26,6 +26,9 @@ Works universally with **any laser, inkjet, or thermal printer**.
 ## Key Features
 
 - **Exact-millimeter canvas** — Drag, 8-handle resize (with aspect-ratio lock + `Shift` toggle), rotate, lock position, adjust opacity, duplicate, reorder layers, and snap with magnetic alignment guides and toggleable `mm` rulers.
+- **Built-in PDF editor** — Compact vertical tool rail with Whiteout/Cover Box (`W`), Pen (`P`), Highlighter (`H`), Line (`L`), Arrow (`A`), Ellipse (`O`), Stamps (`PAID`, `FRAGILE`, `COD`, etc.), reusable saved signatures/logos, and offline **QR Code / Code128 / EAN-13 Barcode** generator (`Q`).
+- **Power UX & Print Preview** — True-to-scale Print Preview (`Space`), Right-Click context menu, Command Palette (`Ctrl+K`), Floating Mini Toolbar, collapsible sidebars, Auto-Save recovery, and Orientation-Safe `6-Up` (`3×2` vs `2×3`).
+- **Studio Settings & Courier Presets** — Units (`mm` / `cm` / `in`), Printer Calibration Offset (`X / Y mm`), 1:1 DPI scale calibration, Ink/Toner Saver, Watermark & Sheet Footers, Duplex Odd/Even helper, high-DPI **PNG/JPG export (`150/300/600 DPI`)**, Job History drawer, and built-in Shiprocket/Amazon/Flipkart/Meesho presets.
 - **Vector-native PDF export** — Original PDF pages are embedded directly as vectors via `pdf-lib` (`embedPage`) with exact auto-trim & manual crop bounding boxes for infinite barcode/text sharpness and tiny file sizes.
 - **Crisp B&W label mode** — 1-click threshold filter converts slightly gray/anti-aliased labels into pure `#000000` / `#FFFFFF` for razor-sharp laser & thermal barcode scanning.
 - **Multi-select & group alignment** — `Shift+Click` or marquee-drag on empty sheet space to move, align (Left / Center / Right / Top / Middle / Bottom), distribute evenly (Horizontal / Vertical), rotate, lock, duplicate, or delete groups together.

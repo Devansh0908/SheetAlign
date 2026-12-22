@@ -1,17 +1,22 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AppSettings,
+  EditorTool,
   GroupAlignMode,
   GuideSettings,
   HistorySnapshot,
+  JobHistoryEntry,
   LayoutProjectFile,
   Orientation,
   PaperPresetId,
+  SavedAsset,
   Selection,
   SheetConfig,
   SheetItem,
   SheetPage,
   SheetPresetTemplate,
   SnapTarget,
+  StampKind,
   ThemeMode,
   ToastMessage,
   UsedZone,
@@ -38,9 +43,21 @@ import {
   packItemsAcrossSheets,
   snapItemToTarget,
 } from './lib/layout';
-import { BUILT_IN_PRESETS, loadCustomPresets, saveCustomPresets } from './lib/presets';
+import {
+  AUTOSAVE_KEY,
+  BUILT_IN_PRESETS,
+  loadAppSettings,
+  loadCustomPresets,
+  loadSavedAssets,
+  persistSavedAssets,
+  saveAppSettings,
+  saveCustomPresets,
+} from './lib/presets';
+import { generateBarcodeMediaAsset, generateQrMediaAsset, STAMP_OPTIONS } from './lib/generators';
 import { exportSheetsToPdf, triggerJsonDownload, triggerPdfDownload } from './lib/exportPdf';
+import { exportPageToImage, triggerBlobDownload } from './lib/exportImage';
 import { TopBar } from './components/TopBar';
+import { ToolRail } from './components/ToolRail';
 import { LeftSidebar } from './components/LeftSidebar';
 import { RightInspector } from './components/RightInspector';
 import { CanvasStage } from './components/CanvasStage';
@@ -49,6 +66,11 @@ import { SheetTabsBar } from './components/SheetTabsBar';
 import { HelpModal } from './components/HelpModal';
 import { PdfImportModal, PdfPlacementMode, PendingPdfImport } from './components/PdfImportModal';
 import { PrintModal } from './components/PrintModal';
+import { CodeGeneratorModal } from './components/CodeGeneratorModal';
+import { CommandItem, CommandPalette } from './components/CommandPalette';
+import { ContextMenu, ContextMenuState } from './components/ContextMenu';
+import { SettingsModal } from './components/SettingsModal';
+import { JobHistoryDrawer } from './components/JobHistoryDrawer';
 import { isNativeDesktop, sendNativeMessage, subscribeNativeMessages } from './lib/nativeBridge';
 
 const STORAGE_KEY = 'sheetalign_prefs_v2';
@@ -75,12 +97,7 @@ const DEFAULT_GUIDES: GuideSettings = {
 };
 
 function createEmptyPage(index: number): SheetPage {
-  return {
-    id: uid('page'),
-    name: `Sheet ${index}`,
-    items: [],
-    usedZones: [],
-  };
+  return { id: uid('page'), name: `Sheet ${index}`, items: [], usedZones: [] };
 }
 
 function loadSavedPrefs(): { theme: ThemeMode; sheet: SheetConfig; guides: GuideSettings } {
@@ -100,28 +117,41 @@ function loadSavedPrefs(): { theme: ThemeMode; sheet: SheetConfig; guides: Guide
 
 export function App() {
   const initial = useMemo(() => loadSavedPrefs(), []);
+  const initialSettings = useMemo(() => loadAppSettings(), []);
   const initialPage = useMemo(() => createEmptyPage(1), []);
 
   const [theme, setTheme] = useState<ThemeMode>(initial.theme);
   const [sheet, setSheet] = useState<SheetConfig>(initial.sheet);
   const [guides, setGuides] = useState<GuideSettings>(initial.guides);
+  const [settings, setSettings] = useState<AppSettings>(initialSettings);
   const [pages, setPages] = useState<SheetPage[]>([initialPage]);
   const [activePageId, setActivePageId] = useState<string>(initialPage.id);
   const [selection, setSelection] = useState<Selection | null>(null);
   const [zoom, setZoom] = useState<number>(1);
-  const [isDrawingZone, setIsDrawingZone] = useState(false);
+  const [activeTool, setActiveTool] = useState<EditorTool>('select');
+  const [previewMode, setPreviewMode] = useState(false);
+  const [leftOpen, setLeftOpen] = useState(true);
+  const [rightOpen, setRightOpen] = useState(true);
   const [isImporting, setIsImporting] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [printOpen, setPrintOpen] = useState(false);
+  const [codeModalOpen, setCodeModalOpen] = useState(false);
+  const [commandOpen, setCommandOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [isPrinting, setIsPrinting] = useState(false);
   const [printers, setPrinters] = useState<string[]>([]);
   const [defaultPrinter, setDefaultPrinter] = useState('');
   const [hasVirtualPrinter, setHasVirtualPrinter] = useState(false);
   const [virtualPrinterStatus, setVirtualPrinterStatus] = useState<VirtualPrinterStatus | null>(null);
   const [customPresets, setCustomPresets] = useState<SheetPresetTemplate[]>(() => loadCustomPresets());
+  const [savedAssets, setSavedAssets] = useState<SavedAsset[]>(() => loadSavedAssets());
+  const [jobHistory, setJobHistory] = useState<JobHistoryEntry[]>([]);
   const [pendingPdf, setPendingPdf] = useState<PendingPdfImport | null>(null);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const [showOnboarding, setShowOnboarding] = useState(!initialSettings.onboardingDone);
 
   const [history, setHistory] = useState<HistorySnapshot[]>([
     { pages: [initialPage], activePageId: initialPage.id },
@@ -144,22 +174,60 @@ export function App() {
   );
   const items = activePage.items;
   const usedZones = activePage.usedZones;
+  const totalItems = pages.reduce((sum, p) => sum + p.items.length, 0);
+  const mediaTotal = pages.reduce(
+    (sum, p) => sum + p.items.filter((i) => i.kind === 'pdf' || i.kind === 'image').length,
+    0
+  );
+  const sheetsSaved = Math.max(0, mediaTotal - pages.length);
 
-  // Apply theme attribute to root html element
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
   }, [theme]);
 
-  // Persist user preferences
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify({ theme, sheet, guides }));
-    } catch {
-      // Ignore storage quota errors
-    }
+    } catch { /* ignore */ }
   }, [theme, sheet, guides]);
 
-  // Inject dynamic exact @page rule for universal printing
+  useEffect(() => {
+    saveAppSettings(settings);
+  }, [settings]);
+
+  // Auto-save recovery (only light layouts that fit inside localStorage quota)
+  useEffect(() => {
+    if (!settings.autoSave) return;
+    const t = window.setTimeout(() => {
+      try {
+        const serialized = JSON.stringify({ sheet, guides, pages });
+        if (serialized.length < 3_500_000) {
+          localStorage.setItem(AUTOSAVE_KEY, serialized);
+        }
+      } catch { /* quota exceeded */ }
+    }, 1200);
+    return () => window.clearTimeout(t);
+  }, [guides, pages, settings.autoSave, sheet]);
+
+  // Restore last auto-saved layout if available (once on launch)
+  useEffect(() => {
+    if (!initialSettings.autoSave) return;
+    try {
+      const raw = localStorage.getItem(AUTOSAVE_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as { sheet?: SheetConfig; guides?: GuideSettings; pages?: SheetPage[] };
+      if (Array.isArray(parsed.pages) && parsed.pages.length > 0 && parsed.pages.some((p) => p.items.length > 0 || p.usedZones.length > 0)) {
+        if (parsed.sheet) setSheet({ ...DEFAULT_SHEET, ...parsed.sheet });
+        if (parsed.guides) setGuides({ ...DEFAULT_GUIDES, ...parsed.guides });
+        setPages(parsed.pages);
+        setActivePageId(parsed.pages[0].id);
+        setHistory([{ pages: parsed.pages, activePageId: parsed.pages[0].id }]);
+        setHistoryIdx(0);
+      }
+    } catch { /* ignore corrupt autosave */ }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   useEffect(() => {
     const styleId = 'sheetalign-page-rule';
     let el = document.getElementById(styleId) as HTMLStyleElement | null;
@@ -174,9 +242,14 @@ export function App() {
   const toast = useCallback((text: string, tone: ToastMessage['tone'] = 'neutral') => {
     const id = uid('toast');
     setToasts((prev) => [...prev.slice(-2), { id, text, tone }]);
-    setTimeout(() => {
-      setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 3200);
+    setTimeout(() => setToasts((prev) => prev.filter((t) => t.id !== id)), 3200);
+  }, []);
+
+  const pushJobHistory = useCallback((name: string, kind: 'pdf' | 'image', pageCount?: number) => {
+    setJobHistory((prev) => [
+      { id: uid('job'), name, kind, pages: pageCount, addedAt: new Date().toLocaleTimeString() },
+      ...prev.slice(0, 19),
+    ]);
   }, []);
 
   const pushHistory = useCallback((nextPages: SheetPage[], nextActiveId: string) => {
@@ -196,12 +269,9 @@ export function App() {
     pushHistory(pagesRef.current, activePageIdRef.current);
   }, [pushHistory]);
 
-  /** Debounced undo/redo commit for arrow-key nudging, text typing & sliders (#4) */
   const scheduleHistoryCommit = useCallback(
     (delayMs = 380) => {
-      if (historyTimerRef.current !== null) {
-        window.clearTimeout(historyTimerRef.current);
-      }
+      if (historyTimerRef.current !== null) window.clearTimeout(historyTimerRef.current);
       historyTimerRef.current = window.setTimeout(() => {
         historyTimerRef.current = null;
         pushHistory(pagesRef.current, activePageIdRef.current);
@@ -210,17 +280,9 @@ export function App() {
     [pushHistory]
   );
 
-  useEffect(() => {
-    return () => {
-      if (historyTimerRef.current !== null) window.clearTimeout(historyTimerRef.current);
-    };
-  }, []);
-
   const updateActivePage = useCallback(
     (updater: (page: SheetPage) => SheetPage, recordHistory = false) => {
-      const nextPages = pagesRef.current.map((p) =>
-        p.id === activePageIdRef.current ? updater(p) : p
-      );
+      const nextPages = pagesRef.current.map((p) => (p.id === activePageIdRef.current ? updater(p) : p));
       setPages(nextPages);
       if (recordHistory) pushHistory(nextPages, activePageIdRef.current);
     },
@@ -248,18 +310,17 @@ export function App() {
   const fitZoom = useCallback(() => {
     const el = stageRef.current;
     if (!el) return;
-    const rulerPad = guides.showRulers ? 28 : 0;
+    const rulerPad = guides.showRulers && !previewMode ? 28 : 0;
     const availW = Math.max(200, el.clientWidth - 96 - rulerPad);
     const availH = Math.max(200, el.clientHeight - 108 - rulerPad);
-    const rawW = sheet.widthMm * BASE_PX_PER_MM;
-    const rawH = sheet.heightMm * BASE_PX_PER_MM;
-    const nextZoom = Math.min(availW / rawW, availH / rawH, 1.35);
-    setZoom(Math.max(0.3, Math.round(nextZoom * 100) / 100));
-  }, [guides.showRulers, sheet.heightMm, sheet.widthMm]);
+    const rawW = sheet.widthMm * BASE_PX_PER_MM * settings.screenDpiScale;
+    const rawH = sheet.heightMm * BASE_PX_PER_MM * settings.screenDpiScale;
+    setZoom(Math.max(0.3, Math.round(Math.min(availW / rawW, availH / rawH, 1.35) * 100) / 100));
+  }, [guides.showRulers, previewMode, settings.screenDpiScale, sheet.heightMm, sheet.widthMm]);
 
   useEffect(() => {
     fitZoom();
-  }, [fitZoom]);
+  }, [fitZoom, leftOpen, rightOpen]);
 
   const handlePresetChange = (preset: PaperPresetId) => {
     setSheet((prev) => {
@@ -280,17 +341,14 @@ export function App() {
       const files = Array.from(fileList);
       if (files.length === 0) return;
       setIsImporting(true);
-
       try {
-        const curPage =
-          pagesRef.current.find((p) => p.id === activePageIdRef.current) ?? pagesRef.current[0];
+        const curPage = pagesRef.current.find((p) => p.id === activePageIdRef.current) ?? pagesRef.current[0];
         const workingItems = [...curPage.items];
         const created: SheetItem[] = [];
         let trimmedCount = 0;
 
         for (const file of files) {
-          const isPdf =
-            file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+          const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
           const isImg = file.type.startsWith('image/');
           if (!isPdf && !isImg) {
             toast(`Skipped unsupported file: ${file.name}`, 'error');
@@ -299,15 +357,11 @@ export function App() {
 
           if (isPdf) {
             const pdfPages = await loadPdfFile(file, 246);
-            if (pdfPages.length > 1) {
-              // Ask user how to place multi-page PDF: separate sheets, layers, or auto-align across sheets
+            pushJobHistory(file.name, 'pdf', pdfPages.length);
+            if (pdfPages.length > 1 && files.length === 1) {
               setPendingPdf({
                 fileName: file.name,
-                pages: pdfPages.map((p) => ({
-                  pageNumber: p.pageNumber,
-                  name: p.name,
-                  media: p.media,
-                })),
+                pages: pdfPages.map((p) => ({ pageNumber: p.pageNumber, name: p.name, media: p.media })),
               });
               continue;
             }
@@ -316,71 +370,57 @@ export function App() {
               if (useTrim) trimmedCount++;
               let w = useTrim ? p.media.trimmedWidthMm : p.media.naturalWidthMm;
               let h = useTrim ? p.media.trimmedHeightMm : p.media.naturalHeightMm;
-
               const maxW = Math.max(10, sheet.widthMm - sheet.marginMm * 2);
               const maxH = Math.max(10, sheet.heightMm - sheet.marginMm * 2);
               const fit = Math.min(1, maxW / Math.max(w, 0.1), maxH / Math.max(h, 0.1));
               w = round1(w * fit);
               h = round1(h * fit);
-
               const pos = findBestInitialPlacement(w, h, workingItems, curPage.usedZones, sheet);
-              const newItem: SheetItem = {
-                id: uid('item'),
-                kind: 'pdf',
-                name: p.name,
-                sourcePdf: p.sourcePdf,
-                pageNumber: p.pageNumber,
-                xMm: pos.xMm,
-                yMm: pos.yMm,
-                widthMm: w,
-                heightMm: h,
-                rotation: 0,
-                lockAspect: true,
-                opacity: 1,
-                autoTrim: useTrim,
-                media: p.media,
+              const item: SheetItem = {
+                id: uid('item'), kind: 'pdf', name: p.name, sourcePdf: p.sourcePdf, pageNumber: p.pageNumber,
+                xMm: pos.xMm, yMm: pos.yMm, widthMm: w, heightMm: h, rotation: 0, lockAspect: true, opacity: 1, autoTrim: useTrim, media: p.media,
               };
-              workingItems.push(newItem);
-              created.push(newItem);
+              workingItems.push(item);
+              created.push(item);
             }
           } else {
             const loaded = await loadImageFile(file, 246);
+            pushJobHistory(file.name, 'image');
             const useTrim = guides.autoTrimOnUpload && loaded.media.hasTrimmedDiff;
             if (useTrim) trimmedCount++;
             let w = useTrim ? loaded.media.trimmedWidthMm : loaded.media.naturalWidthMm;
             let h = useTrim ? loaded.media.trimmedHeightMm : loaded.media.naturalHeightMm;
-
             const maxW = Math.max(10, sheet.widthMm - sheet.marginMm * 2);
             const maxH = Math.max(10, sheet.heightMm - sheet.marginMm * 2);
             const fit = Math.min(1, maxW / Math.max(w, 0.1), maxH / Math.max(h, 0.1));
             w = round1(w * fit);
             h = round1(h * fit);
-
             const pos = findBestInitialPlacement(w, h, workingItems, curPage.usedZones, sheet);
-            const newItem: SheetItem = {
-              id: uid('item'),
-              kind: 'image',
-              name: loaded.name,
-              xMm: pos.xMm,
-              yMm: pos.yMm,
-              widthMm: w,
-              heightMm: h,
-              rotation: 0,
-              lockAspect: true,
-              opacity: 1,
-              autoTrim: useTrim,
-              media: loaded.media,
+            const item: SheetItem = {
+              id: uid('item'), kind: 'image', name: loaded.name,
+              xMm: pos.xMm, yMm: pos.yMm, widthMm: w, heightMm: h, rotation: 0, lockAspect: true, opacity: 1, autoTrim: useTrim, media: loaded.media,
             };
-            workingItems.push(newItem);
-            created.push(newItem);
+            workingItems.push(item);
+            created.push(item);
           }
         }
 
-        if (created.length > 0) {
+        // Batch auto-pack when 3+ files dropped at once!
+        if (files.length >= 3 && created.length >= 3) {
+          const packed = packItemsAcrossSheets(workingItems, curPage.usedZones, sheet);
+          const updatedCur: SheetPage = { ...curPage, items: packed[0].items, usedZones: packed[0].usedZones };
+          const extras: SheetPage[] = packed.slice(1).map((sp, i) => ({
+            id: uid('page'), name: `Sheet ${pagesRef.current.length + i + 1}`, items: sp.items, usedZones: sp.usedZones,
+          }));
+          const nextPages = pagesRef.current.map((p) => (p.id === curPage.id ? updatedCur : p)).concat(extras);
+          setPages(nextPages);
+          setActivePageId(updatedCur.id);
+          pushHistory(nextPages, updatedCur.id);
+          toast(`Batch-packed ${created.length} items across ${packed.length} sheet(s)`);
+        } else if (created.length > 0) {
           updateActivePage((p) => ({ ...p, items: workingItems }), true);
-          setSelection({ type: 'item', id: created[created.length - 1].id });
-          const trimNote = trimmedCount > 0 ? ` · ${trimmedCount} auto-trimmed` : '';
-          toast(`Added ${created.length} item${created.length > 1 ? 's' : ''}${trimNote}`);
+          setSelection({ type: 'item', id: created[created.length - 1].id, ids: [created[created.length - 1].id] });
+          toast(`Added ${created.length} item${created.length > 1 ? 's' : ''}${trimmedCount > 0 ? ` · ${trimmedCount} auto-trimmed` : ''}`);
         }
       } catch (err) {
         console.error(err);
@@ -389,879 +429,526 @@ export function App() {
         setIsImporting(false);
       }
     },
-    [guides.autoTrimOnUpload, sheet, toast, updateActivePage]
+    [guides.autoTrimOnUpload, pushHistory, pushJobHistory, sheet, toast, updateActivePage]
   );
 
-  // Clipboard paste (Ctrl+V) for screenshots / copied images
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
       const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
-        return;
-      }
-      const clipItems = e.clipboardData?.items;
-      if (!clipItems) return;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return;
       const files: File[] = [];
-      for (const ci of Array.from(clipItems)) {
+      for (const ci of Array.from(e.clipboardData?.items ?? [])) {
         if (ci.kind === 'file' && ci.type.startsWith('image/')) {
           const f = ci.getAsFile();
-          if (f) {
-            files.push(new File([f], `Pasted Image ${new Date().toLocaleTimeString()}`, { type: f.type }));
-          }
+          if (f) files.push(new File([f], `Pasted Image ${new Date().toLocaleTimeString()}`, { type: f.type }));
         }
       }
-      if (files.length > 0) {
-        e.preventDefault();
-        void handleUploadFiles(files);
-      }
+      if (files.length > 0) { e.preventDefault(); void handleUploadFiles(files); }
     };
     window.addEventListener('paste', onPaste);
     return () => window.removeEventListener('paste', onPaste);
   }, [handleUploadFiles]);
 
+  const handleAddEditorItem = useCallback(
+    (item: SheetItem) => {
+      updateActivePage((p) => ({ ...p, items: [...p.items, item] }), true);
+      setSelection({ type: 'item', id: item.id, ids: [item.id] });
+    },
+    [updateActivePage]
+  );
+
   const handleAddText = useCallback(() => {
-    const w = 65;
-    const h = 16;
-    const pos = findBestInitialPlacement(w, h, activePage.items, activePage.usedZones, sheet);
-    const note: SheetItem = {
-      id: uid('text'),
-      kind: 'text',
-      name: 'Text Note',
-      xMm: pos.xMm,
-      yMm: pos.yMm,
-      widthMm: w,
-      heightMm: h,
-      rotation: 0,
-      lockAspect: false,
-      opacity: 1,
-      text: 'Fragile — Handle with care',
-      fontSizePt: 12,
-      fontWeight: 'bold',
-      color: '#111111',
-      textAlign: 'left',
-    };
-    updateActivePage((p) => ({ ...p, items: [...p.items, note] }), true);
-    setSelection({ type: 'item', id: note.id });
-  }, [activePage.items, activePage.usedZones, sheet, updateActivePage]);
+    const pos = findBestInitialPlacement(65, 16, activePage.items, activePage.usedZones, sheet);
+    handleAddEditorItem({
+      id: uid('text'), kind: 'text', name: 'Text Note',
+      xMm: pos.xMm, yMm: pos.yMm, widthMm: 65, heightMm: 16, rotation: 0, lockAspect: false, opacity: 1,
+      text: 'Fragile — Handle with care', fontSizePt: 12, fontWeight: 'bold', color: '#111111', textAlign: 'left',
+    });
+  }, [activePage.items, activePage.usedZones, handleAddEditorItem, sheet]);
+
+  const handleAddStamp = useCallback(
+    (kind: StampKind) => {
+      const opt = STAMP_OPTIONS.find((s) => s.kind === kind) ?? STAMP_OPTIONS[0];
+      const w = kind === 'CONFIDENTIAL' ? 52 : 34;
+      const h = 13;
+      const pos = findBestInitialPlacement(w, h, activePage.items, activePage.usedZones, sheet);
+      handleAddEditorItem({
+        id: uid('stamp'), kind: 'stamp', name: `${opt.label} Stamp`, stampKind: kind,
+        xMm: pos.xMm, yMm: pos.yMm, widthMm: w, heightMm: h, rotation: -8, lockAspect: true, opacity: 0.9,
+        text: opt.label, color: opt.color,
+      });
+    },
+    [activePage.items, activePage.usedZones, handleAddEditorItem, sheet]
+  );
+
+  const handleInsertCode = useCallback(
+    async (opts: { type: 'qr' | 'CODE128' | 'EAN13'; value: string; sizeMm: number }) => {
+      try {
+        const media =
+          opts.type === 'qr'
+            ? await generateQrMediaAsset(opts.value, opts.sizeMm)
+            : await generateBarcodeMediaAsset(opts.value, opts.type, opts.sizeMm);
+        const pos = findBestInitialPlacement(media.naturalWidthMm, media.naturalHeightMm, activePage.items, activePage.usedZones, sheet);
+        handleAddEditorItem({
+          id: uid('code'),
+          kind: opts.type === 'qr' ? 'qr' : 'barcode',
+          name: opts.type === 'qr' ? 'QR Code' : `${opts.type} Barcode`,
+          codeData: opts.value,
+          codeFormat: opts.type,
+          xMm: pos.xMm, yMm: pos.yMm, widthMm: media.naturalWidthMm, heightMm: media.naturalHeightMm,
+          rotation: 0, lockAspect: true, opacity: 1, media,
+        });
+        toast(`Inserted ${opts.type === 'qr' ? 'QR code' : opts.type + ' barcode'}`);
+      } catch (err) {
+        toast(`Invalid ${opts.type} value: ${err instanceof Error ? err.message : 'check input'}`, 'error');
+      }
+    },
+    [activePage.items, activePage.usedZones, handleAddEditorItem, sheet, toast]
+  );
+
+  const handleUploadSavedAsset = useCallback(async (file: File) => {
+    try {
+      const loaded = await loadImageFile(file, 246);
+      const asset: SavedAsset = {
+        id: uid('asset'),
+        name: file.name.replace(/\.[^.]+$/, '').slice(0, 24),
+        dataUrl: loaded.media.trimmedDataUrl,
+        widthMm: Math.min(48, loaded.media.trimmedWidthMm),
+        heightMm: Math.min(48, Math.round((Math.min(48, loaded.media.trimmedWidthMm) * loaded.media.trimmedHeightMm) / Math.max(1, loaded.media.trimmedWidthMm))),
+      };
+      const next = [...savedAssets, asset];
+      setSavedAssets(next);
+      persistSavedAssets(next);
+      toast(`Saved reusable asset: ${asset.name}`);
+    } catch {
+      toast('Could not save asset image.', 'error');
+    }
+  }, [savedAssets, toast]);
+
+  const handlePlaceSavedAsset = useCallback(async (asset: SavedAsset) => {
+    const pos = findBestInitialPlacement(asset.widthMm, asset.heightMm, activePage.items, activePage.usedZones, sheet);
+    handleAddEditorItem({
+      id: uid('item'), kind: 'image', name: asset.name,
+      xMm: pos.xMm, yMm: pos.yMm, widthMm: asset.widthMm, heightMm: asset.heightMm,
+      rotation: 0, lockAspect: true, opacity: 1, autoTrim: false,
+      media: {
+        rawDataUrl: asset.dataUrl, rawWidthPx: 400, rawHeightPx: 400,
+        naturalWidthMm: asset.widthMm, naturalHeightMm: asset.heightMm,
+        trimmedDataUrl: asset.dataUrl, trimmedWidthPx: 400, trimmedHeightPx: 400,
+        trimmedWidthMm: asset.widthMm, trimmedHeightMm: asset.heightMm,
+        trimBoxNorm: { x: 0, y: 0, w: 1, h: 1 }, hasTrimmedDiff: false, trimThreshold: 246, trimPaddingMm: 0,
+      },
+    });
+  }, [activePage.items, activePage.usedZones, handleAddEditorItem, sheet]);
+
+  const handleDeleteSavedAsset = useCallback((id: string) => {
+    const next = savedAssets.filter((a) => a.id !== id);
+    setSavedAssets(next);
+    persistSavedAssets(next);
+  }, [savedAssets]);
 
   const handleUpdateItem = useCallback(
     (id: string, patch: Partial<SheetItem>, recordHistory = true) => {
-      updateActivePage(
-        (p) => ({ ...p, items: p.items.map((it) => (it.id === id ? { ...it, ...patch } : it)) }),
-        recordHistory
-      );
+      updateActivePage((p) => ({ ...p, items: p.items.map((it) => (it.id === id ? { ...it, ...patch } : it)) }), recordHistory);
       if (!recordHistory) scheduleHistoryCommit();
     },
     [scheduleHistoryCommit, updateActivePage]
   );
 
-  const handleResizeItemWidth = useCallback(
-    (id: string, widthMm: number) => {
-      updateActivePage(
-        (p) => ({
-          ...p,
-          items: p.items.map((it) => {
-            if (it.id !== id) return it;
-            const cw = round1(Math.max(4, widthMm));
-            if (!it.lockAspect) return { ...it, widthMm: cw };
-            const ratio = it.heightMm / Math.max(0.1, it.widthMm);
-            return { ...it, widthMm: cw, heightMm: round1(Math.max(4, cw * ratio)) };
-          }),
-        }),
-        true
-      );
-    },
-    [updateActivePage]
-  );
+  const handleResizeItemWidth = useCallback((id: string, widthMm: number) => {
+    updateActivePage((p) => ({
+      ...p,
+      items: p.items.map((it) => {
+        if (it.id !== id) return it;
+        const cw = round1(Math.max(4, widthMm));
+        if (!it.lockAspect) return { ...it, widthMm: cw };
+        const ratio = it.heightMm / Math.max(0.1, it.widthMm);
+        return { ...it, widthMm: cw, heightMm: round1(Math.max(4, cw * ratio)) };
+      }),
+    }), true);
+  }, [updateActivePage]);
 
-  const handleResizeItemHeight = useCallback(
-    (id: string, heightMm: number) => {
-      updateActivePage(
-        (p) => ({
-          ...p,
-          items: p.items.map((it) => {
-            if (it.id !== id) return it;
-            const ch = round1(Math.max(4, heightMm));
-            if (!it.lockAspect) return { ...it, heightMm: ch };
-            const ratio = it.widthMm / Math.max(0.1, it.heightMm);
-            return { ...it, widthMm: round1(Math.max(4, ch * ratio)), heightMm: ch };
-          }),
-        }),
-        true
-      );
-    },
-    [updateActivePage]
-  );
+  const handleResizeItemHeight = useCallback((id: string, heightMm: number) => {
+    updateActivePage((p) => ({
+      ...p,
+      items: p.items.map((it) => {
+        if (it.id !== id) return it;
+        const ch = round1(Math.max(4, heightMm));
+        if (!it.lockAspect) return { ...it, heightMm: ch };
+        const ratio = it.widthMm / Math.max(0.1, it.heightMm);
+        return { ...it, widthMm: round1(Math.max(4, ch * ratio)), heightMm: ch };
+      }),
+    }), true);
+  }, [updateActivePage]);
 
-  const handleToggleAutoTrim = useCallback(
-    (id: string, enabled: boolean) => {
-      updateActivePage(
-        (p) => ({
-          ...p,
-          items: p.items.map((it) => {
-            if (it.id !== id || !it.media) return it;
-            const prevNatW = it.autoTrim ? it.media.trimmedWidthMm : it.media.naturalWidthMm;
-            const scaleFactor = it.widthMm / Math.max(0.1, prevNatW);
-            const nextNatW = enabled ? it.media.trimmedWidthMm : it.media.naturalWidthMm;
-            const nextNatH = enabled ? it.media.trimmedHeightMm : it.media.naturalHeightMm;
-            return {
-              ...it,
-              autoTrim: enabled,
-              widthMm: round1(Math.max(4, nextNatW * scaleFactor)),
-              heightMm: round1(Math.max(4, nextNatH * scaleFactor)),
-            };
-          }),
-        }),
-        true
-      );
-    },
-    [updateActivePage]
-  );
+  const handleToggleAutoTrim = useCallback((id: string, enabled: boolean) => {
+    updateActivePage((p) => ({
+      ...p,
+      items: p.items.map((it) => {
+        if (it.id !== id || !it.media) return it;
+        const prevNatW = it.autoTrim ? it.media.trimmedWidthMm : it.media.naturalWidthMm;
+        const sf = it.widthMm / Math.max(0.1, prevNatW);
+        const nw = enabled ? it.media.trimmedWidthMm : it.media.naturalWidthMm;
+        const nh = enabled ? it.media.trimmedHeightMm : it.media.naturalHeightMm;
+        return { ...it, autoTrim: enabled, widthMm: round1(Math.max(4, nw * sf)), heightMm: round1(Math.max(4, nh * sf)) };
+      }),
+    }), true);
+  }, [updateActivePage]);
 
-  const handleChangeTrimParams = useCallback(
-    async (id: string, threshold: number, paddingMm: number) => {
-      const target = activePage.items.find((it) => it.id === id);
-      if (!target || !target.media) return;
-      const updatedMedia = await retrimMediaAsset(target.media, threshold, paddingMm);
-      updateActivePage((p) => ({
-        ...p,
-        items: p.items.map((it) => {
-          if (it.id !== id) return it;
-          if (!it.autoTrim) return { ...it, media: updatedMedia };
-          const scaleFactor = it.widthMm / Math.max(0.1, target.media!.trimmedWidthMm);
-          return {
-            ...it,
-            media: updatedMedia,
-            widthMm: round1(Math.max(4, updatedMedia.trimmedWidthMm * scaleFactor)),
-            heightMm: round1(Math.max(4, updatedMedia.trimmedHeightMm * scaleFactor)),
-          };
-        }),
-      }));
-      scheduleHistoryCommit(450);
-    },
-    [activePage.items, scheduleHistoryCommit, updateActivePage]
-  );
+  const handleChangeTrimParams = useCallback(async (id: string, threshold: number, paddingMm: number) => {
+    const target = activePage.items.find((it) => it.id === id);
+    if (!target || !target.media) return;
+    const updatedMedia = await retrimMediaAsset(target.media, threshold, paddingMm);
+    updateActivePage((p) => ({
+      ...p,
+      items: p.items.map((it) => {
+        if (it.id !== id) return it;
+        if (!it.autoTrim) return { ...it, media: updatedMedia };
+        const sf = it.widthMm / Math.max(0.1, target.media!.trimmedWidthMm);
+        return { ...it, media: updatedMedia, widthMm: round1(Math.max(4, updatedMedia.trimmedWidthMm * sf)), heightMm: round1(Math.max(4, updatedMedia.trimmedHeightMm * sf)) };
+      }),
+    }));
+    scheduleHistoryCommit(450);
+  }, [activePage.items, scheduleHistoryCommit, updateActivePage]);
 
-  const handleToggleBwMode = useCallback(
-    async (id: string, enabled: boolean, threshold = DEFAULT_BW_THRESHOLD) => {
-      const target = activePage.items.find((it) => it.id === id);
-      if (!target || !target.media) return;
-      if (!enabled) {
-        handleUpdateItem(id, { bwMode: false }, true);
-        return;
-      }
-      const src =
-        target.autoTrim && target.media.trimmedDataUrl
-          ? target.media.trimmedDataUrl
-          : target.media.rawDataUrl;
-      const bwDataUrl = await renderBwThresholdDataUrl(src, threshold);
-      updateActivePage((p) => ({
-        ...p,
-        items: p.items.map((it) =>
-          it.id === id && it.media
-            ? {
-                ...it,
-                bwMode: true,
-                bwThreshold: threshold,
-                media: { ...it.media, bwDataUrl, bwThreshold: threshold },
-              }
-            : it
-        ),
-      }));
-      scheduleHistoryCommit(400);
-    },
-    [activePage.items, handleUpdateItem, scheduleHistoryCommit, updateActivePage]
-  );
+  const handleToggleBwMode = useCallback(async (id: string, enabled: boolean, threshold = DEFAULT_BW_THRESHOLD) => {
+    const target = activePage.items.find((it) => it.id === id);
+    if (!target || !target.media) return;
+    if (!enabled) { handleUpdateItem(id, { bwMode: false }, true); return; }
+    const src = target.autoTrim && target.media.trimmedDataUrl ? target.media.trimmedDataUrl : target.media.rawDataUrl;
+    const bwDataUrl = await renderBwThresholdDataUrl(src, threshold);
+    updateActivePage((p) => ({
+      ...p,
+      items: p.items.map((it) => it.id === id && it.media ? { ...it, bwMode: true, bwThreshold: threshold, media: { ...it.media, bwDataUrl, bwThreshold: threshold } } : it),
+    }));
+    scheduleHistoryCommit(400);
+  }, [activePage.items, handleUpdateItem, scheduleHistoryCommit, updateActivePage]);
 
-  const handleResetOriginalSize = useCallback(
-    (id: string) => {
-      updateActivePage(
-        (p) => ({
-          ...p,
-          items: p.items.map((it) => {
-            if (it.id !== id) return it;
-            const nat = getActiveNaturalMm(it);
-            if (!nat) return it;
-            return { ...it, widthMm: nat.widthMm, heightMm: nat.heightMm };
-          }),
-        }),
-        true
-      );
-    },
-    [updateActivePage]
-  );
+  const handleResetOriginalSize = useCallback((id: string) => {
+    updateActivePage((p) => ({
+      ...p,
+      items: p.items.map((it) => {
+        if (it.id !== id) return it;
+        const nat = getActiveNaturalMm(it);
+        return nat ? { ...it, widthMm: nat.widthMm, heightMm: nat.heightMm } : it;
+      }),
+    }), true);
+  }, [updateActivePage]);
 
-  const handleFitToSheet = useCallback(
-    (id: string) => {
-      updateActivePage(
-        (p) => ({ ...p, items: p.items.map((it) => (it.id === id ? fitItemToSheet(it, sheet) : it)) }),
-        true
-      );
-    },
-    [sheet, updateActivePage]
-  );
+  const handleFitToSheet = useCallback((id: string) => {
+    updateActivePage((p) => ({ ...p, items: p.items.map((it) => (it.id === id ? fitItemToSheet(it, sheet) : it)) }), true);
+  }, [sheet, updateActivePage]);
 
-  const handleFillWidth = useCallback(
-    (id: string) => {
-      updateActivePage(
-        (p) => ({ ...p, items: p.items.map((it) => (it.id === id ? fillItemWidth(it, sheet) : it)) }),
-        true
-      );
-    },
-    [sheet, updateActivePage]
-  );
+  const handleFillWidth = useCallback((id: string) => {
+    updateActivePage((p) => ({ ...p, items: p.items.map((it) => (it.id === id ? fillItemWidth(it, sheet) : it)) }), true);
+  }, [sheet, updateActivePage]);
 
-  const handleSnapItem = useCallback(
-    (id: string, target: SnapTarget) => {
-      updateActivePage(
-        (p) => ({
-          ...p,
-          items: p.items.map((it) => (it.id === id ? snapItemToTarget(it, target, sheet) : it)),
-        }),
-        true
-      );
-    },
-    [sheet, updateActivePage]
-  );
+  const handleSnapItem = useCallback((id: string, target: SnapTarget) => {
+    updateActivePage((p) => ({ ...p, items: p.items.map((it) => (it.id === id ? snapItemToTarget(it, target, sheet) : it)) }), true);
+  }, [sheet, updateActivePage]);
 
-  const handleRotateItem = useCallback(
-    (id: string, deltaDeg: number) => {
-      updateActivePage(
-        (p) => ({
-          ...p,
-          items: p.items.map((it) =>
-            it.id === id
-              ? { ...it, rotation: (((it.rotation + deltaDeg) % 360) + 360) % 360 }
-              : it
-          ),
-        }),
-        true
-      );
-    },
-    [updateActivePage]
-  );
+  const handleRotateItem = useCallback((id: string, deltaDeg: number) => {
+    updateActivePage((p) => ({ ...p, items: p.items.map((it) => (it.id === id ? { ...it, rotation: (((it.rotation + deltaDeg) % 360) + 360) % 360 } : it)) }), true);
+  }, [updateActivePage]);
 
-  const handleToggleLockItem = useCallback(
-    (id: string) => {
-      updateActivePage(
-        (p) => ({
-          ...p,
-          items: p.items.map((it) => (it.id === id ? { ...it, locked: !it.locked } : it)),
-        }),
-        true
-      );
-    },
-    [updateActivePage]
-  );
+  const handleToggleLockItem = useCallback((id: string) => {
+    updateActivePage((p) => ({ ...p, items: p.items.map((it) => (it.id === id ? { ...it, locked: !it.locked } : it)) }), true);
+  }, [updateActivePage]);
 
-  const handleDuplicateItem = useCallback(
-    (id: string) => {
-      const source = activePage.items.find((it) => it.id === id);
-      if (!source) return;
-      const pos = findBestInitialPlacement(
-        source.widthMm,
-        source.heightMm,
-        activePage.items,
-        activePage.usedZones,
-        sheet
-      );
-      const clone: SheetItem = {
-        ...source,
-        id: uid('item'),
-        name: `${source.name} copy`,
-        locked: false,
-        xMm: pos.xMm,
-        yMm: pos.yMm,
-      };
-      updateActivePage((p) => ({ ...p, items: [...p.items, clone] }), true);
-      setSelection({ type: 'item', id: clone.id });
-    },
-    [activePage.items, activePage.usedZones, sheet, updateActivePage]
-  );
+  const handleDuplicateItem = useCallback((id: string) => {
+    const source = activePage.items.find((it) => it.id === id);
+    if (!source) return;
+    const pos = findBestInitialPlacement(source.widthMm, source.heightMm, activePage.items, activePage.usedZones, sheet);
+    const clone: SheetItem = { ...source, id: uid('item'), name: `${source.name} copy`, locked: false, xMm: pos.xMm, yMm: pos.yMm };
+    updateActivePage((p) => ({ ...p, items: [...p.items, clone] }), true);
+    setSelection({ type: 'item', id: clone.id, ids: [clone.id] });
+  }, [activePage.items, activePage.usedZones, sheet, updateActivePage]);
 
-  const handleReorderItem = useCallback(
-    (id: string, dir: 'up' | 'down') => {
-      updateActivePage((p) => {
-        const idx = p.items.findIndex((it) => it.id === id);
-        if (idx === -1) return p;
+  const handleReorderItem = useCallback((id: string, dir: 'up' | 'down' | 'front' | 'back') => {
+    updateActivePage((p) => {
+      const idx = p.items.findIndex((it) => it.id === id);
+      if (idx === -1) return p;
+      const next = [...p.items];
+      if (dir === 'front') { const [m] = next.splice(idx, 1); next.push(m); }
+      else if (dir === 'back') { const [m] = next.splice(idx, 1); next.unshift(m); }
+      else {
         const swap = dir === 'up' ? idx + 1 : idx - 1;
-        if (swap < 0 || swap >= p.items.length) return p;
-        const next = [...p.items];
+        if (swap < 0 || swap >= next.length) return p;
         [next[idx], next[swap]] = [next[swap], next[idx]];
-        return { ...p, items: next };
-      }, true);
-    },
-    [updateActivePage]
-  );
+      }
+      return { ...p, items: next };
+    }, true);
+  }, [updateActivePage]);
 
-  const handleDeleteItem = useCallback(
-    (id: string) => {
-      updateActivePage((p) => ({ ...p, items: p.items.filter((it) => it.id !== id) }), true);
-      setSelection((sel) => (sel?.type === 'item' && sel.id === id ? null : sel));
-    },
-    [updateActivePage]
-  );
+  const handleDeleteItem = useCallback((id: string) => {
+    updateActivePage((p) => ({ ...p, items: p.items.filter((it) => it.id !== id) }), true);
+    setSelection((sel) => (sel?.type === 'item' && (sel.id === id || sel.ids?.includes(id)) ? null : sel));
+  }, [updateActivePage]);
 
   const handleClearAllItems = useCallback(() => {
     updateActivePage((p) => ({ ...p, items: [] }), true);
-    setSelection((sel) => (sel?.type === 'item' ? null : sel));
+    setSelection(null);
   }, [updateActivePage]);
 
-  const handleAddZone = useCallback(
-    (zone: UsedZone) => {
-      updateActivePage((p) => ({ ...p, usedZones: [...p.usedZones, zone] }), true);
-      setSelection({ type: 'zone', id: zone.id });
-    },
-    [updateActivePage]
-  );
+  const handleAddZone = useCallback((zone: UsedZone) => {
+    updateActivePage((p) => ({ ...p, usedZones: [...p.usedZones, zone] }), true);
+    setSelection({ type: 'zone', id: zone.id });
+  }, [updateActivePage]);
 
-  const handleAddUsedPreset = useCallback(
-    (preset: UsedZonePreset) => {
-      const zone = createUsedZonePreset(preset, sheet);
-      handleAddZone(zone);
-      toast(`Marked ${zone.label} as skipped`);
-    },
-    [handleAddZone, sheet, toast]
-  );
+  const handleAddUsedPreset = useCallback((preset: UsedZonePreset) => {
+    const zone = createUsedZonePreset(preset, sheet);
+    handleAddZone(zone);
+    toast(`Marked ${zone.label} as skipped`);
+  }, [handleAddZone, sheet, toast]);
 
-  const handleUpdateZone = useCallback(
-    (id: string, patch: Partial<UsedZone>) => {
-      updateActivePage((p) => ({
-        ...p,
-        usedZones: p.usedZones.map((z) => (z.id === id ? { ...z, ...patch } : z)),
-      }));
-    },
-    [updateActivePage]
-  );
+  const handleUpdateZone = useCallback((id: string, patch: Partial<UsedZone>) => {
+    updateActivePage((p) => ({ ...p, usedZones: p.usedZones.map((z) => (z.id === id ? { ...z, ...patch } : z)) }));
+  }, [updateActivePage]);
 
-  const handleDeleteZone = useCallback(
-    (id: string) => {
-      updateActivePage((p) => ({ ...p, usedZones: p.usedZones.filter((z) => z.id !== id) }), true);
-      setSelection((sel) => (sel?.type === 'zone' && sel.id === id ? null : sel));
-    },
-    [updateActivePage]
-  );
+  const handleDeleteZone = useCallback((id: string) => {
+    updateActivePage((p) => ({ ...p, usedZones: p.usedZones.filter((z) => z.id !== id) }), true);
+    setSelection((sel) => (sel?.type === 'zone' && sel.id === id ? null : sel));
+  }, [updateActivePage]);
 
   const handleClearZones = useCallback(() => {
     updateActivePage((p) => ({ ...p, usedZones: [] }), true);
     setSelection((sel) => (sel?.type === 'zone' ? null : sel));
   }, [updateActivePage]);
 
-  // Multi-sheet management
   const handleAddPage = useCallback(() => {
-    const newPage = createEmptyPage(pagesRef.current.length + 1);
-    const nextPages = [...pagesRef.current, newPage];
-    setPages(nextPages);
-    setActivePageId(newPage.id);
-    setSelection(null);
-    pushHistory(nextPages, newPage.id);
+    const np = createEmptyPage(pagesRef.current.length + 1);
+    const nextPages = [...pagesRef.current, np];
+    setPages(nextPages); setActivePageId(np.id); setSelection(null); pushHistory(nextPages, np.id);
   }, [pushHistory]);
 
-  const handleDuplicatePage = useCallback(
-    (id: string) => {
-      const src = pagesRef.current.find((p) => p.id === id);
-      if (!src) return;
-      const clone: SheetPage = {
-        id: uid('page'),
-        name: `${src.name} copy`,
-        items: src.items.map((it) => ({ ...it, id: uid('item') })),
-        usedZones: src.usedZones.map((z) => ({ ...z, id: uid('zone') })),
-      };
-      const nextPages = [...pagesRef.current, clone];
-      setPages(nextPages);
-      setActivePageId(clone.id);
-      setSelection(null);
-      pushHistory(nextPages, clone.id);
-    },
-    [pushHistory]
-  );
+  const handleDuplicatePage = useCallback((id: string) => {
+    const src = pagesRef.current.find((p) => p.id === id);
+    if (!src) return;
+    const clone: SheetPage = { id: uid('page'), name: `${src.name} copy`, items: src.items.map((it) => ({ ...it, id: uid('item') })), usedZones: src.usedZones.map((z) => ({ ...z, id: uid('zone') })) };
+    const nextPages = [...pagesRef.current, clone];
+    setPages(nextPages); setActivePageId(clone.id); setSelection(null); pushHistory(nextPages, clone.id);
+  }, [pushHistory]);
 
-  const handleDeletePage = useCallback(
-    (id: string) => {
-      if (pagesRef.current.length <= 1) return;
-      const nextPages = pagesRef.current.filter((p) => p.id !== id);
-      const nextActiveId = activePageIdRef.current === id ? nextPages[0].id : activePageIdRef.current;
-      setPages(nextPages);
-      setActivePageId(nextActiveId);
-      setSelection(null);
-      pushHistory(nextPages, nextActiveId);
-    },
-    [pushHistory]
-  );
+  const handleDeletePage = useCallback((id: string) => {
+    if (pagesRef.current.length <= 1) return;
+    const nextPages = pagesRef.current.filter((p) => p.id !== id);
+    const nextActiveId = activePageIdRef.current === id ? nextPages[0].id : activePageIdRef.current;
+    setPages(nextPages); setActivePageId(nextActiveId); setSelection(null); pushHistory(nextPages, nextActiveId);
+  }, [pushHistory]);
 
-  const handleConfirmPdfImport = useCallback(
-    (opts: {
-      mode: PdfPlacementMode;
-      selectedPageIndices: number[];
-      autoTrim: boolean;
-      addPageNumbers: boolean;
-    }) => {
-      if (!pendingPdf) return;
-      const baseName = pendingPdf.fileName.replace(/\.pdf$/i, '');
-      const curPage =
-        pagesRef.current.find((p) => p.id === activePageIdRef.current) ?? pagesRef.current[0];
+  const handleRenameItem = useCallback((id: string, name: string) => handleUpdateItem(id, { name }, true), [handleUpdateItem]);
 
-      const maxW = Math.max(10, sheet.widthMm - sheet.marginMm * 2);
-      const maxH = Math.max(10, sheet.heightMm - sheet.marginMm * 2);
-      const labelReserveH = opts.addPageNumbers ? 6 : 0;
+  const handleMoveItemOrder = useCallback((dragId: string, targetId: string) => {
+    updateActivePage((p) => {
+      const f = p.items.findIndex((it) => it.id === dragId);
+      const t = p.items.findIndex((it) => it.id === targetId);
+      if (f === -1 || t === -1 || f === t) return p;
+      const next = [...p.items];
+      const [m] = next.splice(f, 1);
+      next.splice(t, 0, m);
+      return { ...p, items: next };
+    }, true);
+  }, [updateActivePage]);
 
-      const makePageItem = (idx: number): SheetItem => {
-        const p = pendingPdf.pages[idx];
-        const useTrim = opts.autoTrim && p.media.hasTrimmedDiff;
-        let w = useTrim ? p.media.trimmedWidthMm : p.media.naturalWidthMm;
-        let h = useTrim ? p.media.trimmedHeightMm : p.media.naturalHeightMm;
-        const fit = Math.min(
-          1,
-          maxW / Math.max(w, 0.1),
-          Math.max(10, maxH - labelReserveH) / Math.max(h, 0.1)
-        );
-        w = round1(w * fit);
-        h = round1(h * fit);
-        return {
-          id: uid('item'),
-          kind: 'pdf',
-          name: p.name,
-          sourcePdf: baseName,
-          pageNumber: p.pageNumber,
-          xMm: sheet.marginMm,
-          yMm: sheet.marginMm,
-          widthMm: w,
-          heightMm: h,
-          rotation: 0,
-          lockAspect: true,
-          opacity: 1,
-          autoTrim: useTrim,
-          media: p.media,
-        };
-      };
-
-      const attachPageNumbers = (sheetItems: SheetItem[]): SheetItem[] => {
-        if (!opts.addPageNumbers) return sheetItems;
-        const withTags: SheetItem[] = [];
-        for (const it of sheetItems) {
-          withTags.push(it);
-          if (it.kind === 'pdf' && it.pageNumber !== undefined) {
-            withTags.push({
-              id: uid('text'),
-              kind: 'text',
-              name: `p.${it.pageNumber} tag`,
-              xMm: round1(it.xMm),
-              yMm: round1(Math.min(sheet.heightMm - 5, it.yMm + it.heightMm + 1)),
-              widthMm: Math.max(16, Math.min(it.widthMm, 26)),
-              heightMm: 5,
-              rotation: 0,
-              lockAspect: false,
-              opacity: 0.78,
-              text: `p.${it.pageNumber}`,
-              fontSizePt: 8,
-              fontWeight: 'normal',
-              color: '#404040',
-              textAlign: 'left',
-            });
-          }
-        }
-        return withTags;
-      };
-
-      const builtItems = opts.selectedPageIndices.map(makePageItem);
-      setPendingPdf(null);
-
-      if (opts.mode === 'layers') {
-        const working = [...curPage.items];
-        const placed: SheetItem[] = [];
-        builtItems.forEach((it, idx) => {
-          const offset = (idx % 6) * 5;
-          const x = round1(Math.min(sheet.widthMm - it.widthMm - sheet.marginMm, sheet.marginMm + offset));
-          const y = round1(Math.min(sheet.heightMm - it.heightMm - sheet.marginMm, sheet.marginMm + offset));
-          placed.push({ ...it, xMm: Math.max(sheet.marginMm, x), yMm: Math.max(sheet.marginMm, y) });
-        });
-        const nextItems = [...working, ...attachPageNumbers(placed)];
-        updateActivePage((p) => ({ ...p, items: nextItems }), true);
-        if (placed.length > 0) setSelection({ type: 'item', id: placed[placed.length - 1].id });
-        toast(`Added ${builtItems.length} pages as layers`);
-        return;
-      }
-
-      if (opts.mode === 'separate-sheets') {
-        const newPages: SheetPage[] = builtItems.map((it) => {
-          const centered = snapItemToTarget(it, 'tl', sheet);
-          return {
-            id: uid('page'),
-            name: `p.${it.pageNumber ?? 1}`,
-            items: attachPageNumbers([centered]),
-            usedZones: [],
-          };
-        });
-        const basePages =
-          pagesRef.current.length === 1 && curPage.items.length === 0 && curPage.usedZones.length === 0
-            ? newPages
-            : [...pagesRef.current, ...newPages];
-        setPages(basePages);
-        setActivePageId(newPages[0].id);
-        setSelection(newPages[0].items[0] ? { type: 'item', id: newPages[0].items[0].id } : null);
-        pushHistory(basePages, newPages[0].id);
-        toast(`Placed ${builtItems.length} pages on separate sheets`);
-        return;
-      }
-
-      // auto-pack-sheets
-      const packed = packItemsAcrossSheets(
-        [...curPage.items, ...builtItems],
-        curPage.usedZones,
-        sheet
-      );
-      const updatedCurrent: SheetPage = {
-        ...curPage,
-        items: attachPageNumbers(packed[0].items),
-        usedZones: packed[0].usedZones,
-      };
-      const overflowPages: SheetPage[] = packed.slice(1).map((sp, i) => ({
-        id: uid('page'),
-        name: `Sheet ${pagesRef.current.length + i + 1}`,
-        items: attachPageNumbers(sp.items),
-        usedZones: sp.usedZones,
-      }));
-      const nextPages = pagesRef.current
-        .map((p) => (p.id === curPage.id ? updatedCurrent : p))
-        .concat(overflowPages);
-      setPages(nextPages);
-      setActivePageId(updatedCurrent.id);
-      setSelection(null);
-      pushHistory(nextPages, updatedCurrent.id);
-      toast(
-        `Auto-aligned ${builtItems.length} pages across ${packed.length} sheet${packed.length > 1 ? 's' : ''}`
-      );
-    },
-    [pendingPdf, pushHistory, sheet, toast, updateActivePage]
-  );
-
-  const handleSplitItemsToSheets = useCallback(() => {
-    const curPage =
-      pagesRef.current.find((p) => p.id === activePageIdRef.current) ?? pagesRef.current[0];
-    const mediaItems = curPage.items.filter((it) => it.kind === 'pdf' || it.kind === 'image');
-    if (mediaItems.length < 2) return;
-
-    const newPages: SheetPage[] = mediaItems.map((it, idx) => ({
-      id: uid('page'),
-      name: it.pageNumber !== undefined ? `p.${it.pageNumber}` : `Sheet ${idx + 1}`,
-      items: [snapItemToTarget({ ...it }, 'tl', sheet)],
-      usedZones: [],
-    }));
-    const otherPages = pagesRef.current.filter((p) => p.id !== curPage.id);
-    const nextPages = [...otherPages, ...newPages];
+  const handleRenamePage = useCallback((id: string, name: string) => {
+    const nextPages = pagesRef.current.map((p) => (p.id === id ? { ...p, name } : p));
     setPages(nextPages);
-    setActivePageId(newPages[0].id);
-    setSelection(newPages[0].items[0] ? { type: 'item', id: newPages[0].items[0].id } : null);
-    pushHistory(nextPages, newPages[0].id);
-    toast(`Split ${mediaItems.length} layers onto separate sheets`);
-  }, [pushHistory, sheet, toast]);
+    pushHistory(nextPages, activePageIdRef.current);
+  }, [pushHistory]);
 
-  const handleAutoAlignAcrossSheets = useCallback(() => {
-    const curPage =
-      pagesRef.current.find((p) => p.id === activePageIdRef.current) ?? pagesRef.current[0];
-    if (curPage.items.length < 2) return;
-
-    const packed = packItemsAcrossSheets(curPage.items, curPage.usedZones, sheet);
-    const updatedCurrent: SheetPage = {
-      ...curPage,
-      items: packed[0].items,
-      usedZones: packed[0].usedZones,
-    };
-    const overflowPages: SheetPage[] = packed.slice(1).map((sp, i) => ({
-      id: uid('page'),
-      name: `Sheet ${pagesRef.current.length + i + 1}`,
-      items: sp.items,
-      usedZones: sp.usedZones,
-    }));
-    const nextPages = pagesRef.current
-      .map((p) => (p.id === curPage.id ? updatedCurrent : p))
-      .concat(overflowPages);
-    setPages(nextPages);
-    setActivePageId(updatedCurrent.id);
-    setSelection(null);
-    pushHistory(nextPages, updatedCurrent.id);
-    toast(`Aligned across ${packed.length} sheet${packed.length > 1 ? 's' : ''} by size & page order`);
-  }, [pushHistory, sheet, toast]);
-
-  const handleApplyGrid = useCallback(
-    (count: 2 | 4 | 6) => {
-      const selId = selection?.type === 'item' ? selection.id : null;
-      const res = applyGridPreset(count, activePage.items, selId, sheet);
-      updateActivePage((p) => ({ ...p, items: res.items }), true);
-      toast(res.note);
-    },
-    [activePage.items, selection, sheet, toast, updateActivePage]
-  );
-
-  const handleAutoPack = useCallback(() => {
-    const res = autoPackItems(activePage.items, activePage.usedZones, sheet);
-    updateActivePage((p) => ({ ...p, items: res.items }), true);
-    if (res.unplacedCount > 0) {
-      toast(`Packed ${res.packedCount}. ${res.unplacedCount} did not fit around blocked zones.`, 'error');
-    } else {
-      toast(`Auto-packed ${res.packedCount} item${res.packedCount === 1 ? '' : 's'} into free space`);
-    }
-  }, [activePage.items, activePage.usedZones, sheet, toast, updateActivePage]);
-
-  const handleExportPdf = useCallback(async () => {
-    const total = pagesRef.current.reduce((s, p) => s + p.items.length, 0);
-    if (total === 0) return;
-    setIsExporting(true);
-    try {
-      const bytes = await exportSheetsToPdf(sheet, pagesRef.current, guides);
-      const stamp = new Date().toISOString().slice(0, 10);
-      triggerPdfDownload(bytes, `sheetalign-${sheet.preset}-${stamp}.pdf`);
-      toast('PDF exported — print at 100% / Actual size');
-    } catch (err) {
-      console.error(err);
-      toast('Failed to generate PDF.', 'error');
-    } finally {
-      setIsExporting(false);
-    }
-  }, [guides, sheet, toast]);
-
-  const handleSaveProject = useCallback(() => {
-    const payload: LayoutProjectFile = {
-      format: 'sheetalign-layout',
-      version: 2,
-      savedAt: new Date().toISOString(),
-      sheet,
-      guides,
-      pages: pagesRef.current,
-    };
-    const stamp = new Date().toISOString().slice(0, 10);
-    triggerJsonDownload(payload, `sheetalign-layout-${stamp}.json`);
-    toast('Layout template saved');
-  }, [guides, sheet, toast]);
-
-  const handleLoadProject = useCallback(
-    async (file: File) => {
-      try {
-        const text = await file.text();
-        const data = JSON.parse(text) as Partial<LayoutProjectFile>;
-        if (data.format !== 'sheetalign-layout' || !Array.isArray(data.pages) || data.pages.length === 0) {
-          toast('Invalid layout template file.', 'error');
-          return;
-        }
-        if (data.sheet) setSheet({ ...DEFAULT_SHEET, ...data.sheet });
-        if (data.guides) setGuides({ ...DEFAULT_GUIDES, ...data.guides });
-        setPages(data.pages);
-        setActivePageId(data.pages[0].id);
-        setSelection(null);
-        pushHistory(data.pages, data.pages[0].id);
-        toast(`Loaded ${data.pages.length} sheet(s)`);
-      } catch {
-        toast('Could not open layout file.', 'error');
-      }
-    },
-    [pushHistory, toast]
-  );
-
-  const handlePrint = useCallback(() => {
-    const total = pagesRef.current.reduce((s, p) => s + p.items.length, 0);
-    if (total === 0) return;
-    setPrintOpen(true);
-  }, []);
-
-  const handleRenameItem = useCallback(
-    (id: string, name: string) => {
-      handleUpdateItem(id, { name }, true);
-    },
-    [handleUpdateItem]
-  );
-
-  const handleMoveItemOrder = useCallback(
-    (dragId: string, targetId: string) => {
-      updateActivePage((p) => {
-        const fromIdx = p.items.findIndex((it) => it.id === dragId);
-        const toIdx = p.items.findIndex((it) => it.id === targetId);
-        if (fromIdx === -1 || toIdx === -1 || fromIdx === toIdx) return p;
-        const next = [...p.items];
-        const [moved] = next.splice(fromIdx, 1);
-        next.splice(toIdx, 0, moved);
-        return { ...p, items: next };
-      }, true);
-    },
-    [updateActivePage]
-  );
-
-  const handleRenamePage = useCallback(
-    (id: string, name: string) => {
-      const nextPages = pagesRef.current.map((p) => (p.id === id ? { ...p, name } : p));
-      setPages(nextPages);
-      pushHistory(nextPages, activePageIdRef.current);
-    },
-    [pushHistory]
-  );
-
-  // Saved sheet presets (#5)
   const allPresets = useMemo(() => [...BUILT_IN_PRESETS, ...customPresets], [customPresets]);
 
-  const handleApplyPreset = useCallback(
-    (preset: SheetPresetTemplate) => {
-      setSheet({ ...preset.sheet });
-      if (preset.guides) setGuides((prev) => ({ ...prev, ...preset.guides }));
-      const newZones: UsedZone[] = preset.usedZones.map((z) => ({ ...z, id: uid('zone') }));
+  const handleApplyPreset = useCallback((preset: SheetPresetTemplate) => {
+    setSheet({ ...preset.sheet });
+    if (preset.guides) setGuides((prev) => ({ ...prev, ...preset.guides }));
+    const newZones: UsedZone[] = preset.usedZones.map((z) => ({ ...z, id: uid('zone') }));
+    if (preset.gridCount && activePage.items.length > 0) {
+      const res = applyGridPreset(preset.gridCount, activePage.items, null, preset.sheet);
+      updateActivePage((p) => ({ ...p, items: res.items, usedZones: newZones }), true);
+    } else {
       updateActivePage((p) => ({ ...p, usedZones: newZones }), true);
-      toast(`Applied preset: ${preset.name}`);
-    },
-    [toast, updateActivePage]
-  );
+    }
+    toast(`Applied preset: ${preset.name}`);
+  }, [activePage.items, toast, updateActivePage]);
 
-  const handleSavePreset = useCallback(
-    (name: string) => {
-      const entry: SheetPresetTemplate = {
-        id: uid('preset'),
-        name,
-        sheet: { ...sheet },
-        guides: { ...guides },
-        usedZones: usedZones.map(({ label, xMm, yMm, widthMm, heightMm }) => ({
-          label,
-          xMm,
-          yMm,
-          widthMm,
-          heightMm,
-        })),
-      };
-      const next = [...customPresets, entry];
-      setCustomPresets(next);
-      saveCustomPresets(next);
-      toast(`Saved preset: ${name}`);
-    },
-    [customPresets, guides, sheet, toast, usedZones]
-  );
+  const handleSavePreset = useCallback((name: string) => {
+    const next = [...customPresets, { id: uid('preset'), name, sheet: { ...sheet }, guides: { ...guides }, usedZones: usedZones.map(({ label, xMm, yMm, widthMm, heightMm }) => ({ label, xMm, yMm, widthMm, heightMm })) }];
+    setCustomPresets(next);
+    saveCustomPresets(next);
+    toast(`Saved preset: ${name}`);
+  }, [customPresets, guides, sheet, toast, usedZones]);
 
-  const handleDeletePreset = useCallback(
-    (id: string) => {
-      const next = customPresets.filter((p) => p.id !== id);
-      setCustomPresets(next);
-      saveCustomPresets(next);
-      toast('Deleted preset');
-    },
-    [customPresets, toast]
-  );
+  const handleDeletePreset = useCallback((id: string) => {
+    const next = customPresets.filter((p) => p.id !== id);
+    setCustomPresets(next);
+    saveCustomPresets(next);
+    toast('Deleted preset');
+  }, [customPresets, toast]);
 
-  // Multi-select group actions (#2)
   const selectedIds = useMemo(() => getSelectedItemIds(selection), [selection]);
 
-  const handleGroupAlign = useCallback(
-    (mode: GroupAlignMode) => {
-      updateActivePage((p) => ({ ...p, items: alignItemsGroup(p.items, selectedIds, mode) }), true);
-    },
-    [selectedIds, updateActivePage]
-  );
-
-  const handleGroupDistribute = useCallback(
-    (axis: 'horizontal' | 'vertical') => {
-      updateActivePage((p) => ({ ...p, items: distributeItemsGroup(p.items, selectedIds, axis) }), true);
-    },
-    [selectedIds, updateActivePage]
-  );
-
-  const handleGroupRotate = useCallback(
-    (deltaDeg: number) => {
-      const idSet = new Set(selectedIds);
-      updateActivePage(
-        (p) => ({
-          ...p,
-          items: p.items.map((it) =>
-            idSet.has(it.id) && !it.locked
-              ? { ...it, rotation: (((it.rotation + deltaDeg) % 360) + 360) % 360 }
-              : it
-          ),
-        }),
-        true
-      );
-    },
-    [selectedIds, updateActivePage]
-  );
-
-  const handleGroupToggleLock = useCallback(
-    (locked: boolean) => {
-      const idSet = new Set(selectedIds);
-      updateActivePage(
-        (p) => ({
-          ...p,
-          items: p.items.map((it) => (idSet.has(it.id) ? { ...it, locked } : it)),
-        }),
-        true
-      );
-    },
-    [selectedIds, updateActivePage]
-  );
-
+  const handleGroupAlign = useCallback((mode: GroupAlignMode) => updateActivePage((p) => ({ ...p, items: alignItemsGroup(p.items, selectedIds, mode) }), true), [selectedIds, updateActivePage]);
+  const handleGroupDistribute = useCallback((axis: 'horizontal' | 'vertical') => updateActivePage((p) => ({ ...p, items: distributeItemsGroup(p.items, selectedIds, axis) }), true), [selectedIds, updateActivePage]);
+  const handleGroupRotate = useCallback((deltaDeg: number) => {
+    const idSet = new Set(selectedIds);
+    updateActivePage((p) => ({ ...p, items: p.items.map((it) => (idSet.has(it.id) && !it.locked ? { ...it, rotation: (((it.rotation + deltaDeg) % 360) + 360) % 360 } : it)) }), true);
+  }, [selectedIds, updateActivePage]);
+  const handleGroupToggleLock = useCallback((locked: boolean) => {
+    const idSet = new Set(selectedIds);
+    updateActivePage((p) => ({ ...p, items: p.items.map((it) => (idSet.has(it.id) ? { ...it, locked } : it)) }), true);
+  }, [selectedIds, updateActivePage]);
   const handleGroupDuplicate = useCallback(() => {
     const idSet = new Set(selectedIds);
-    const clones: SheetItem[] = [];
-    for (const it of activePage.items) {
-      if (idSet.has(it.id)) {
-        clones.push({
-          ...it,
-          id: uid('item'),
-          name: `${it.name} copy`,
-          locked: false,
-          xMm: round1(it.xMm + 6),
-          yMm: round1(it.yMm + 6),
-        });
-      }
-    }
+    const clones = activePage.items.filter((it) => idSet.has(it.id)).map((it) => ({ ...it, id: uid('item'), name: `${it.name} copy`, locked: false, xMm: round1(it.xMm + 6), yMm: round1(it.yMm + 6) }));
     if (clones.length === 0) return;
     updateActivePage((p) => ({ ...p, items: [...p.items, ...clones] }), true);
-    const ids = clones.map((c) => c.id);
-    setSelection({ type: 'item', id: ids[0], ids });
+    setSelection({ type: 'item', id: clones[0].id, ids: clones.map((c) => c.id) });
   }, [activePage.items, selectedIds, updateActivePage]);
-
   const handleGroupDelete = useCallback(() => {
     const idSet = new Set(selectedIds);
     updateActivePage((p) => ({ ...p, items: p.items.filter((it) => !idSet.has(it.id)) }), true);
     setSelection(null);
   }, [selectedIds, updateActivePage]);
 
-  const handleRefreshPrinters = useCallback(() => {
-    sendNativeMessage({ type: 'getPrinters' });
-  }, []);
+  const handleConfirmPdfImport = useCallback((opts: { mode: PdfPlacementMode; selectedPageIndices: number[]; autoTrim: boolean; addPageNumbers: boolean }) => {
+    if (!pendingPdf) return;
+    const baseName = pendingPdf.fileName.replace(/\.pdf$/i, '');
+    const curPage = pagesRef.current.find((p) => p.id === activePageIdRef.current) ?? pagesRef.current[0];
+    const maxW = Math.max(10, sheet.widthMm - sheet.marginMm * 2);
+    const maxH = Math.max(10, sheet.heightMm - sheet.marginMm * 2);
+    const labelReserveH = opts.addPageNumbers ? 6 : 0;
 
-  const handleSendTestJob = useCallback(() => {
-    sendNativeMessage({ type: 'sendTestJob' });
-  }, []);
+    const makePageItem = (idx: number): SheetItem => {
+      const p = pendingPdf.pages[idx];
+      const useTrim = opts.autoTrim && p.media.hasTrimmedDiff;
+      let w = useTrim ? p.media.trimmedWidthMm : p.media.naturalWidthMm;
+      let h = useTrim ? p.media.trimmedHeightMm : p.media.naturalHeightMm;
+      const fit = Math.min(1, maxW / Math.max(w, 0.1), Math.max(10, maxH - labelReserveH) / Math.max(h, 0.1));
+      w = round1(w * fit); h = round1(h * fit);
+      return { id: uid('item'), kind: 'pdf', name: p.name, sourcePdf: baseName, pageNumber: p.pageNumber, xMm: sheet.marginMm, yMm: sheet.marginMm, widthMm: w, heightMm: h, rotation: 0, lockAspect: true, opacity: 1, autoTrim: useTrim, media: p.media };
+    };
 
-  const handleNativePrint = useCallback(
-    (opts: {
-      printerName: string;
-      copies: number;
-      scalePct: number;
-      grayscale: boolean;
-      pageRanges: string;
-    }) => {
-      setIsPrinting(true);
-      const sent = sendNativeMessage({
-        type: 'nativePrint',
-        printerName: opts.printerName,
-        copies: opts.copies,
-        scalePct: opts.scalePct,
-        grayscale: opts.grayscale,
-        pageRanges: opts.pageRanges,
-        widthMm: sheet.widthMm,
-        heightMm: sheet.heightMm,
-        orientation: sheet.orientation,
-      });
-      if (!sent) {
-        setIsPrinting(false);
-        window.print();
+    const attachPageNumbers = (list: SheetItem[]): SheetItem[] => {
+      if (!opts.addPageNumbers) return list;
+      const out: SheetItem[] = [];
+      for (const it of list) {
+        out.push(it);
+        if (it.kind === 'pdf' && it.pageNumber !== undefined) {
+          out.push({ id: uid('text'), kind: 'text', name: `p.${it.pageNumber} tag`, xMm: round1(it.xMm), yMm: round1(Math.min(sheet.heightMm - 5, it.yMm + it.heightMm + 1)), widthMm: 22, heightMm: 5, rotation: 0, lockAspect: false, opacity: 0.78, text: `p.${it.pageNumber}`, fontSizePt: 8, fontWeight: 'normal', color: '#404040', textAlign: 'left' });
+        }
       }
-    },
-    [sheet.heightMm, sheet.orientation, sheet.widthMm]
-  );
+      return out;
+    };
 
-  const handleSystemPrint = useCallback(() => {
-    if (isNativeDesktop()) {
-      sendNativeMessage({ type: 'systemPrint' });
-    } else {
+    const built = opts.selectedPageIndices.map(makePageItem);
+    setPendingPdf(null);
+
+    if (opts.mode === 'layers') {
+      const placed = built.map((it, idx) => ({ ...it, xMm: round1(sheet.marginMm + (idx % 6) * 5), yMm: round1(sheet.marginMm + (idx % 6) * 5) }));
+      updateActivePage((p) => ({ ...p, items: [...p.items, ...attachPageNumbers(placed)] }), true);
+      toast(`Added ${built.length} pages as layers`);
+      return;
+    }
+    if (opts.mode === 'separate-sheets') {
+      const newPages: SheetPage[] = built.map((it) => ({ id: uid('page'), name: `p.${it.pageNumber ?? 1}`, items: attachPageNumbers([snapItemToTarget(it, 'tl', sheet)]), usedZones: [] }));
+      const basePages = pagesRef.current.length === 1 && curPage.items.length === 0 && curPage.usedZones.length === 0 ? newPages : [...pagesRef.current, ...newPages];
+      setPages(basePages); setActivePageId(newPages[0].id); setSelection(null); pushHistory(basePages, newPages[0].id);
+      toast(`Placed ${built.length} pages on separate sheets`);
+      return;
+    }
+    const packed = packItemsAcrossSheets([...curPage.items, ...built], curPage.usedZones, sheet);
+    const updatedCur: SheetPage = { ...curPage, items: attachPageNumbers(packed[0].items), usedZones: packed[0].usedZones };
+    const extras: SheetPage[] = packed.slice(1).map((sp, i) => ({ id: uid('page'), name: `Sheet ${pagesRef.current.length + i + 1}`, items: attachPageNumbers(sp.items), usedZones: sp.usedZones }));
+    const nextPages = pagesRef.current.map((p) => (p.id === curPage.id ? updatedCur : p)).concat(extras);
+    setPages(nextPages); setActivePageId(updatedCur.id); setSelection(null); pushHistory(nextPages, updatedCur.id);
+    toast(`Auto-aligned ${built.length} pages across ${packed.length} sheet${packed.length > 1 ? 's' : ''}`);
+  }, [pendingPdf, pushHistory, sheet, toast, updateActivePage]);
+
+  const handleSplitItemsToSheets = useCallback(() => {
+    const mediaItems = activePage.items.filter((it) => it.kind === 'pdf' || it.kind === 'image');
+    if (mediaItems.length < 2) return;
+    const newPages: SheetPage[] = mediaItems.map((it, idx) => ({ id: uid('page'), name: it.pageNumber !== undefined ? `p.${it.pageNumber}` : `Sheet ${idx + 1}`, items: [snapItemToTarget({ ...it }, 'tl', sheet)], usedZones: [] }));
+    const nextPages = [...pagesRef.current.filter((p) => p.id !== activePage.id), ...newPages];
+    setPages(nextPages); setActivePageId(newPages[0].id); setSelection(null); pushHistory(nextPages, newPages[0].id);
+    toast(`Split ${mediaItems.length} layers onto separate sheets`);
+  }, [activePage, pushHistory, sheet, toast]);
+
+  const handleAutoAlignAcrossSheets = useCallback(() => {
+    if (activePage.items.length < 2) return;
+    const packed = packItemsAcrossSheets(activePage.items, activePage.usedZones, sheet);
+    const updatedCur: SheetPage = { ...activePage, items: packed[0].items, usedZones: packed[0].usedZones };
+    const extras: SheetPage[] = packed.slice(1).map((sp, i) => ({ id: uid('page'), name: `Sheet ${pagesRef.current.length + i + 1}`, items: sp.items, usedZones: sp.usedZones }));
+    const nextPages = pagesRef.current.map((p) => (p.id === activePage.id ? updatedCur : p)).concat(extras);
+    setPages(nextPages); setActivePageId(updatedCur.id); setSelection(null); pushHistory(nextPages, updatedCur.id);
+    toast(`Aligned across ${packed.length} sheet(s) by size & page order`);
+  }, [activePage, pushHistory, sheet, toast]);
+
+  const handleApplyGrid = useCallback((count: 2 | 4 | 6) => {
+    const selId = selection?.type === 'item' ? selection.id : null;
+    const res = applyGridPreset(count, activePage.items, selId, sheet);
+    updateActivePage((p) => ({ ...p, items: res.items }), true);
+    toast(res.note);
+  }, [activePage.items, selection, sheet, toast, updateActivePage]);
+
+  const handleAutoPack = useCallback(() => {
+    const res = autoPackItems(activePage.items, activePage.usedZones, sheet);
+    updateActivePage((p) => ({ ...p, items: res.items }), true);
+    toast(res.unplacedCount > 0 ? `Packed ${res.packedCount}. ${res.unplacedCount} didn't fit.` : `Auto-packed ${res.packedCount} item(s)`, res.unplacedCount > 0 ? 'error' : 'neutral');
+  }, [activePage.items, activePage.usedZones, sheet, toast, updateActivePage]);
+
+  const handleExportPdf = useCallback(async () => {
+    if (totalItems === 0) return;
+    setIsExporting(true);
+    try {
+      const bytes = await exportSheetsToPdf(sheet, pagesRef.current, guides, { settings });
+      triggerPdfDownload(bytes, `sheetalign-${sheet.preset}-${new Date().toISOString().slice(0, 10)}.pdf`);
+      toast('Vector PDF exported — print at 100% / Actual size');
+    } catch (err) {
+      console.error(err);
+      toast('Failed to generate PDF.', 'error');
+    } finally {
+      setIsExporting(false);
+    }
+  }, [guides, settings, sheet, toast, totalItems]);
+
+  const handleExportImage = useCallback(async (format: 'png' | 'jpeg', dpi: number) => {
+    try {
+      const idx = Math.max(0, pagesRef.current.findIndex((p) => p.id === activePageIdRef.current));
+      const blob = await exportPageToImage(sheet, activePage, idx, pagesRef.current.length, guides, settings, format, dpi);
+      triggerBlobDownload(blob, `sheetalign-${sheet.preset}-${dpi}dpi.${format === 'jpeg' ? 'jpg' : 'png'}`);
+      toast(`Exported ${format.toUpperCase()} at ${dpi} DPI`);
+    } catch {
+      toast('Image export failed.', 'error');
+    }
+  }, [activePage, guides, settings, sheet, toast]);
+
+  const handleSaveProject = useCallback(() => {
+    const payload: LayoutProjectFile = { format: 'sheetalign-layout', version: 4, savedAt: new Date().toISOString(), sheet, guides, pages: pagesRef.current };
+    triggerJsonDownload(payload, `sheetalign-layout-${new Date().toISOString().slice(0, 10)}.json`);
+    toast('Layout template saved');
+  }, [guides, sheet, toast]);
+
+  const handleLoadProject = useCallback(async (file: File) => {
+    try {
+      const data = JSON.parse(await file.text()) as Partial<LayoutProjectFile>;
+      if (data.format !== 'sheetalign-layout' || !Array.isArray(data.pages) || data.pages.length === 0) { toast('Invalid layout file.', 'error'); return; }
+      if (data.sheet) setSheet({ ...DEFAULT_SHEET, ...data.sheet });
+      if (data.guides) setGuides({ ...DEFAULT_GUIDES, ...data.guides });
+      setPages(data.pages); setActivePageId(data.pages[0].id); setSelection(null); pushHistory(data.pages, data.pages[0].id);
+      toast(`Loaded ${data.pages.length} sheet(s)`);
+    } catch {
+      toast('Could not open layout file.', 'error');
+    }
+  }, [pushHistory, toast]);
+
+  const handleNativePrint = useCallback((opts: { printerName: string; copies: number; scalePct: number; grayscale: boolean; pageRanges: string }) => {
+    setIsPrinting(true);
+    if (!sendNativeMessage({ type: 'nativePrint', ...opts, widthMm: sheet.widthMm, heightMm: sheet.heightMm, orientation: sheet.orientation })) {
+      setIsPrinting(false);
       window.print();
     }
-  }, []);
+  }, [sheet.heightMm, sheet.orientation, sheet.widthMm]);
 
-  // Connect native WebView2 bridge (printers list, print result, Open With / Virtual Printer files)
   useEffect(() => {
     if (!isNativeDesktop()) return;
     const unsub = subscribeNativeMessages({
@@ -1269,96 +956,68 @@ export function App() {
         setPrinters(payload.printers);
         setDefaultPrinter(payload.defaultPrinter);
         setHasVirtualPrinter(payload.hasVirtualPrinter);
-        if (payload.virtualPrinterStatus) {
-          setVirtualPrinterStatus(payload.virtualPrinterStatus);
-        }
+        if (payload.virtualPrinterStatus) setVirtualPrinterStatus(payload.virtualPrinterStatus);
       },
       onPrintResult: (res) => {
         setIsPrinting(false);
-        if (res.ok) {
-          setPrintOpen(false);
-          toast(res.message);
-        } else {
-          toast(res.message, 'error');
-        }
+        if (res.ok) { setPrintOpen(false); toast(res.message); } else toast(res.message, 'error');
       },
-      onTestJobResult: (res) => {
-        toast(res.message, res.ok ? 'neutral' : 'error');
-      },
-      onOpenFile: (file) => {
-        toast(`Received: ${file.name}`);
-        void handleUploadFiles([file]);
-      },
+      onTestJobResult: (res) => toast(res.message, res.ok ? 'neutral' : 'error'),
+      onOpenFile: (file) => { toast(`Received: ${file.name}`); void handleUploadFiles([file]); },
     });
-    if (!readySentRef.current) {
-      readySentRef.current = true;
-      sendNativeMessage({ type: 'ready' });
-    }
+    if (!readySentRef.current) { readySentRef.current = true; sendNativeMessage({ type: 'ready' }); }
     return unsub;
   }, [handleUploadFiles, toast]);
 
-  // Keyboard shortcuts
+  // Global keyboard shortcuts (including Ctrl+K, Space preview, tool hotkeys)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
-      const typing =
-        target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
+      const typing = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setCommandOpen((v) => !v);
+        return;
+      }
 
       if (e.key === 'Escape') {
-        setIsDrawingZone(false);
-        setHelpOpen(false);
-        setPrintOpen(false);
-        setPendingPdf(null);
+        setActiveTool('select'); setPreviewMode(false); setHelpOpen(false); setPrintOpen(false);
+        setCodeModalOpen(false); setCommandOpen(false); setSettingsOpen(false); setHistoryOpen(false);
+        setPendingPdf(null); setContextMenu(null);
         return;
       }
 
-      if (!typing && e.key === '?') {
-        setHelpOpen((v) => !v);
-        return;
-      }
+      if (typing) return;
 
-      if ((e.ctrlKey || e.metaKey) && e.key === '0') {
-        e.preventDefault();
-        fitZoom();
-        return;
-      }
+      if (e.key === ' ') { e.preventDefault(); setPreviewMode((v) => !v); return; }
+      if (e.key === '?') { setHelpOpen((v) => !v); return; }
+      if (e.key.toLowerCase() === 'v') { setActiveTool('select'); return; }
+      if (e.key.toLowerCase() === 'w') { setActiveTool('whiteout'); return; }
+      if (e.key.toLowerCase() === 'p') { setActiveTool('pen'); return; }
+      if (e.key.toLowerCase() === 'h') { setActiveTool('highlighter'); return; }
+      if (e.key.toLowerCase() === 'l') { setActiveTool('line'); return; }
+      if (e.key.toLowerCase() === 'a' && !e.ctrlKey) { setActiveTool('arrow'); return; }
+      if (e.key.toLowerCase() === 'o') { setActiveTool('ellipse'); return; }
+      if (e.key.toLowerCase() === 'u') { setActiveTool('used-zone'); return; }
+      if (e.key.toLowerCase() === 't') { handleAddText(); return; }
+      if (e.key.toLowerCase() === 'q') { setCodeModalOpen(true); return; }
 
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
-        if (typing) return;
-        e.preventDefault();
-        if (e.shiftKey) handleRedo();
-        else handleUndo();
-        return;
-      }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
-        if (typing) return;
-        e.preventDefault();
-        handleRedo();
-        return;
-      }
+      if ((e.ctrlKey || e.metaKey) && e.key === '0') { e.preventDefault(); fitZoom(); return; }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); if (e.shiftKey) handleRedo(); else handleUndo(); return; }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') { e.preventDefault(); handleRedo(); return; }
 
-      if (typing || !selection) return;
-
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd') {
-        if (selection.type === 'item') {
-          e.preventDefault();
-          handleDuplicateItem(selection.id);
-        }
-        return;
-      }
-
+      if (!selection) return;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd' && selection.type === 'item') { e.preventDefault(); handleDuplicateItem(selection.id); return; }
       if (e.key === 'Delete' || e.key === 'Backspace') {
         e.preventDefault();
-        if (selection.type === 'item') handleDeleteItem(selection.id);
-        else handleDeleteZone(selection.id);
+        if (selection.type === 'item') {
+          if (selectedIds.length > 1) handleGroupDelete();
+          else handleDeleteItem(selection.id);
+        } else handleDeleteZone(selection.id);
         return;
       }
-
-      if (e.key.toLowerCase() === 'r' && selection.type === 'item') {
-        e.preventDefault();
-        handleRotateItem(selection.id, 90);
-        return;
-      }
+      if (e.key.toLowerCase() === 'r' && selection.type === 'item') { e.preventDefault(); handleRotateItem(selection.id, 90); return; }
 
       const step = e.shiftKey ? 5 : 1;
       if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) {
@@ -1366,52 +1025,49 @@ export function App() {
         const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
         const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
         if (selection.type === 'item') {
-          const ids = new Set(getSelectedItemIds(selection));
-          updateActivePage((p) => ({
-            ...p,
-            items: p.items.map((it) =>
-              ids.has(it.id) && !it.locked
-                ? { ...it, xMm: round1(it.xMm + dx), yMm: round1(it.yMm + dy) }
-                : it
-            ),
-          }));
-          scheduleHistoryCommit(380);
+          const ids = new Set(selectedIds);
+          updateActivePage((p) => ({ ...p, items: p.items.map((it) => (ids.has(it.id) && !it.locked ? { ...it, xMm: round1(it.xMm + dx), yMm: round1(it.yMm + dy) } : it)) }));
         } else {
-          updateActivePage((p) => ({
-            ...p,
-            usedZones: p.usedZones.map((z) =>
-              z.id === selection.id
-                ? { ...z, xMm: round1(z.xMm + dx), yMm: round1(z.yMm + dy) }
-                : z
-            ),
-          }));
-          scheduleHistoryCommit(380);
+          updateActivePage((p) => ({ ...p, usedZones: p.usedZones.map((z) => (z.id === selection.id ? { ...z, xMm: round1(z.xMm + dx), yMm: round1(z.yMm + dy) } : z)) }));
         }
+        scheduleHistoryCommit(380);
       }
     };
-
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [
-    fitZoom,
-    handleDeleteItem,
-    handleDeleteZone,
-    handleDuplicateItem,
-    handleRedo,
-    handleRotateItem,
-    handleUndo,
-    selection,
-    updateActivePage,
-  ]);
+  }, [fitZoom, handleAddText, handleDeleteItem, handleDeleteZone, handleDuplicateItem, handleGroupDelete, handleRedo, handleRotateItem, handleUndo, scheduleHistoryCommit, selectedIds, selection, updateActivePage]);
 
-  const selectedItem =
-    selection?.type === 'item' && selectedIds.length === 1
-      ? items.find((it) => it.id === selectedIds[0]) ?? null
-      : null;
-  const selectedZone =
-    selection?.type === 'zone' ? usedZones.find((z) => z.id === selection.id) ?? null : null;
-  const totalItems = pages.reduce((sum, p) => sum + p.items.length, 0);
-  const pxPerMm = BASE_PX_PER_MM * zoom;
+  // Command palette actions (Ctrl+K)
+  const commands: CommandItem[] = useMemo(() => [
+    { id: 'grid2', label: 'Apply 2-Up Grid', group: 'Layout', run: () => handleApplyGrid(2) },
+    { id: 'grid4', label: 'Apply 4-Up Grid', group: 'Layout', run: () => handleApplyGrid(4) },
+    { id: 'grid6', label: 'Apply 6-Up Grid (Orientation-Safe)', group: 'Layout', run: () => handleApplyGrid(6) },
+    { id: 'autopack', label: 'Auto-Pack Active Sheet', group: 'Layout', run: handleAutoPack },
+    { id: 'used-top', label: 'Block Top Half (Reused Paper)', group: 'Paper', run: () => handleAddUsedPreset('top-half') },
+    { id: 'used-bot', label: 'Block Bottom Half (Reused Paper)', group: 'Paper', run: () => handleAddUsedPreset('bottom-half') },
+    { id: 'whiteout', label: 'Whiteout / Cover Box Tool', group: 'PDF Editor', shortcut: 'W', run: () => setActiveTool('whiteout') },
+    { id: 'pen', label: 'Freehand Pen Tool', group: 'PDF Editor', shortcut: 'P', run: () => setActiveTool('pen') },
+    { id: 'highlight', label: 'Highlighter Tool', group: 'PDF Editor', shortcut: 'H', run: () => setActiveTool('highlighter') },
+    { id: 'qr', label: 'Insert QR Code / Barcode', group: 'PDF Editor', shortcut: 'Q', run: () => setCodeModalOpen(true) },
+    { id: 'text', label: 'Add Text Note', group: 'PDF Editor', shortcut: 'T', run: handleAddText },
+    { id: 'stamp-paid', label: 'Stamp: PAID', group: 'Stamps', run: () => handleAddStamp('PAID') },
+    { id: 'stamp-fragile', label: 'Stamp: FRAGILE', group: 'Stamps', run: () => handleAddStamp('FRAGILE') },
+    { id: 'stamp-cod', label: 'Stamp: COD', group: 'Stamps', run: () => handleAddStamp('COD') },
+    { id: 'preview', label: 'Toggle Print Preview', group: 'View', shortcut: 'Space', run: () => setPreviewMode((v) => !v) },
+    { id: 'theme', label: `Switch to ${theme === 'dark' ? 'Light' : 'Dark'} Theme`, group: 'View', run: () => setTheme((t) => (t === 'dark' ? 'light' : 'dark')) },
+    { id: 'export-pdf', label: 'Export Vector PDF', group: 'Output', run: handleExportPdf },
+    { id: 'export-png', label: 'Export Active Sheet as 300 DPI PNG', group: 'Output', run: () => handleExportImage('png', 300) },
+    { id: 'print', label: 'Open Print Modal', group: 'Output', run: () => { if (totalItems > 0) setPrintOpen(true); } },
+    { id: 'settings', label: 'Open Studio Settings (Calibration, Units, Watermark)', group: 'System', run: () => setSettingsOpen(true) },
+    { id: 'history', label: 'Open Recent Jobs History', group: 'System', run: () => setHistoryOpen(true) },
+    { id: 'help', label: 'Open Quick Guide & Shortcuts', group: 'System', shortcut: '?', run: () => setHelpOpen(true) },
+  ], [handleAddStamp, handleAddText, handleAddUsedPreset, handleApplyGrid, handleAutoPack, handleExportImage, handleExportPdf, theme, totalItems]);
+
+  const selectedItem = selection?.type === 'item' && selectedIds.length === 1 ? items.find((it) => it.id === selectedIds[0]) ?? null : null;
+  const selectedZone = selection?.type === 'zone' ? usedZones.find((z) => z.id === selection.id) ?? null : null;
+  const contextItem = contextMenu ? items.find((it) => it.id === contextMenu.itemId) ?? null : null;
+  const activePageIdx = Math.max(0, pages.findIndex((p) => p.id === activePageId));
+  const pxPerMm = BASE_PX_PER_MM * zoom * settings.screenDpiScale;
 
   return (
     <div className="h-screen w-screen flex flex-col overflow-hidden bg-[var(--bg-desk)] text-[var(--text-primary)]">
@@ -1424,120 +1080,194 @@ export function App() {
         isImporting={isImporting}
         totalItems={totalItems}
         pageCount={pages.length}
+        previewMode={previewMode}
+        leftOpen={leftOpen}
+        rightOpen={rightOpen}
         onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+        onTogglePreview={() => setPreviewMode((v) => !v)}
+        onToggleLeft={() => setLeftOpen((v) => !v)}
+        onToggleRight={() => setRightOpen((v) => !v)}
         onUploadFiles={handleUploadFiles}
         onLoadProject={handleLoadProject}
         onSaveProject={handleSaveProject}
-        onAddText={handleAddText}
         onUndo={handleUndo}
         onRedo={handleRedo}
         onZoomChange={setZoom}
         onFitZoom={fitZoom}
         onExportPdf={handleExportPdf}
-        onPrint={handlePrint}
+        onPrint={() => { if (totalItems > 0) setPrintOpen(true); }}
+        onOpenCommands={() => setCommandOpen(true)}
+        onOpenHistory={() => setHistoryOpen(true)}
+        onOpenSettings={() => setSettingsOpen(true)}
         onOpenHelp={() => setHelpOpen(true)}
       />
 
       <div className="flex flex-1 min-h-0 overflow-hidden">
-        <LeftSidebar
-          sheet={sheet}
-          guides={guides}
-          items={items}
-          usedZones={usedZones}
-          selection={selection}
-          isDrawingZone={isDrawingZone}
-          presets={allPresets}
-          onApplyPreset={handleApplyPreset}
-          onSavePreset={handleSavePreset}
-          onDeletePreset={handleDeletePreset}
-          onSheetChange={(patch) => setSheet((prev) => ({ ...prev, ...patch }))}
-          onPresetChange={handlePresetChange}
-          onOrientationChange={handleOrientationChange}
-          onGuidesChange={(patch) => setGuides((prev) => ({ ...prev, ...patch }))}
-          onApplyGrid={handleApplyGrid}
-          onAutoPack={handleAutoPack}
-          onSplitItemsToSheets={handleSplitItemsToSheets}
-          onAutoAlignAcrossSheets={handleAutoAlignAcrossSheets}
-          onToggleDrawZone={() => setIsDrawingZone((v) => !v)}
-          onAddUsedPreset={handleAddUsedPreset}
-          onClearZones={handleClearZones}
-          onSelect={setSelection}
-          onRenameItem={handleRenameItem}
-          onMoveItemOrder={handleMoveItemOrder}
-          onDuplicateItem={handleDuplicateItem}
-          onToggleLockItem={handleToggleLockItem}
-          onDeleteItem={handleDeleteItem}
-          onDeleteZone={handleDeleteZone}
-          onClearAllItems={handleClearAllItems}
+        <ToolRail
+          activeTool={activeTool}
+          savedAssets={savedAssets}
+          onSelectTool={(t) => { setActiveTool(t); setPreviewMode(false); }}
+          onAddText={handleAddText}
+          onAddStamp={handleAddStamp}
+          onOpenCodeModal={() => setCodeModalOpen(true)}
+          onPlaceSavedAsset={handlePlaceSavedAsset}
+          onUploadSavedAsset={handleUploadSavedAsset}
+          onDeleteSavedAsset={handleDeleteSavedAsset}
         />
+
+        {leftOpen && (
+          <LeftSidebar
+            sheet={sheet}
+            guides={guides}
+            items={items}
+            usedZones={usedZones}
+            selection={selection}
+            isDrawingZone={activeTool === 'used-zone'}
+            presets={allPresets}
+            onApplyPreset={handleApplyPreset}
+            onSavePreset={handleSavePreset}
+            onDeletePreset={handleDeletePreset}
+            onSheetChange={(patch) => setSheet((prev) => ({ ...prev, ...patch }))}
+            onPresetChange={handlePresetChange}
+            onOrientationChange={handleOrientationChange}
+            onGuidesChange={(patch) => setGuides((prev) => ({ ...prev, ...patch }))}
+            onApplyGrid={handleApplyGrid}
+            onAutoPack={handleAutoPack}
+            onSplitItemsToSheets={handleSplitItemsToSheets}
+            onAutoAlignAcrossSheets={handleAutoAlignAcrossSheets}
+            onToggleDrawZone={() => setActiveTool((t) => (t === 'used-zone' ? 'select' : 'used-zone'))}
+            onAddUsedPreset={handleAddUsedPreset}
+            onClearZones={handleClearZones}
+            onSelect={setSelection}
+            onRenameItem={handleRenameItem}
+            onMoveItemOrder={handleMoveItemOrder}
+            onDuplicateItem={handleDuplicateItem}
+            onToggleLockItem={handleToggleLockItem}
+            onDeleteItem={handleDeleteItem}
+            onDeleteZone={handleDeleteZone}
+            onClearAllItems={handleClearAllItems}
+          />
+        )}
 
         <CanvasStage
           pageKey={activePage.id}
+          pageIndex={activePageIdx}
+          pageCount={pages.length}
           sheet={sheet}
           guides={guides}
+          settings={settings}
           items={items}
           usedZones={usedZones}
           selection={selection}
           zoom={zoom}
-          isDrawingZone={isDrawingZone}
+          activeTool={activeTool}
+          previewMode={previewMode}
           onSelect={setSelection}
           onItemsLiveChange={(nextItems) => updateActivePage((p) => ({ ...p, items: nextItems }))}
           onZonesLiveChange={(nextZones) => updateActivePage((p) => ({ ...p, usedZones: nextZones }))}
           onCommitHistory={commitCurrentToHistory}
           onAddZone={handleAddZone}
-          onExitDrawZone={() => setIsDrawingZone(false)}
+          onAddEditorItem={handleAddEditorItem}
+          onExitTool={() => setActiveTool('select')}
           onUpdateItemText={(id, text) => handleUpdateItem(id, { text }, false)}
+          onToggleTrim={handleToggleAutoTrim}
+          onToggleBw={(id, en) => handleToggleBwMode(id, en)}
+          onRotateItem={handleRotateItem}
+          onToggleLock={handleToggleLockItem}
+          onDuplicateItem={handleDuplicateItem}
+          onDeleteItem={handleDeleteItem}
+          onContextMenuItem={(itemId, x, y) => setContextMenu({ itemId, x, y })}
           onUploadFiles={handleUploadFiles}
           onZoomChange={setZoom}
           stageRef={stageRef}
           pxPerMm={pxPerMm}
         />
 
-        <RightInspector
-          sheet={sheet}
-          items={items}
-          usedZones={usedZones}
-          selectedItem={selectedItem}
-          selectedIds={selectedIds}
-          selectedZone={selectedZone}
-          onUpdateItem={handleUpdateItem}
-          onResizeItemWidth={handleResizeItemWidth}
-          onResizeItemHeight={handleResizeItemHeight}
-          onToggleAutoTrim={handleToggleAutoTrim}
-          onChangeTrimParams={handleChangeTrimParams}
-          onToggleBwMode={handleToggleBwMode}
-          onResetOriginalSize={handleResetOriginalSize}
-          onFitToSheet={handleFitToSheet}
-          onFillWidth={handleFillWidth}
-          onSnapItem={handleSnapItem}
-          onRotateItem={handleRotateItem}
-          onDuplicateItem={handleDuplicateItem}
-          onReorderItem={handleReorderItem}
-          onDeleteItem={handleDeleteItem}
-          onGroupAlign={handleGroupAlign}
-          onGroupDistribute={handleGroupDistribute}
-          onGroupRotate={handleGroupRotate}
-          onGroupDuplicate={handleGroupDuplicate}
-          onGroupDelete={handleGroupDelete}
-          onGroupToggleLock={handleGroupToggleLock}
-          onUpdateZone={handleUpdateZone}
-          onDeleteZone={handleDeleteZone}
-        />
+        {rightOpen && (
+          <RightInspector
+            sheet={sheet}
+            items={items}
+            usedZones={usedZones}
+            selectedItem={selectedItem}
+            selectedIds={selectedIds}
+            selectedZone={selectedZone}
+            onUpdateItem={handleUpdateItem}
+            onResizeItemWidth={handleResizeItemWidth}
+            onResizeItemHeight={handleResizeItemHeight}
+            onToggleAutoTrim={handleToggleAutoTrim}
+            onChangeTrimParams={handleChangeTrimParams}
+            onToggleBwMode={handleToggleBwMode}
+            onResetOriginalSize={handleResetOriginalSize}
+            onFitToSheet={handleFitToSheet}
+            onFillWidth={handleFillWidth}
+            onSnapItem={handleSnapItem}
+            onRotateItem={handleRotateItem}
+            onDuplicateItem={handleDuplicateItem}
+            onReorderItem={handleReorderItem}
+            onDeleteItem={handleDeleteItem}
+            onGroupAlign={handleGroupAlign}
+            onGroupDistribute={handleGroupDistribute}
+            onGroupRotate={handleGroupRotate}
+            onGroupDuplicate={handleGroupDuplicate}
+            onGroupDelete={handleGroupDelete}
+            onGroupToggleLock={handleGroupToggleLock}
+            onUpdateZone={handleUpdateZone}
+            onDeleteZone={handleDeleteZone}
+          />
+        )}
       </div>
 
       <SheetTabsBar
         pages={pages}
         activePageId={activePageId}
-        onSelectPage={(id) => {
-          setActivePageId(id);
-          setSelection(null);
-        }}
+        onSelectPage={(id) => { setActivePageId(id); setSelection(null); }}
         onRenamePage={handleRenamePage}
         onAddPage={handleAddPage}
         onDuplicatePage={handleDuplicatePage}
         onDeletePage={handleDeletePage}
       />
 
+      {/* First-run compact onboarding banner */}
+      {showOnboarding && (
+        <div className="app-chrome fixed bottom-12 left-1/2 -translate-x-1/2 z-40 max-w-sm sa-panel border rounded-lg shadow-2xl p-3.5 text-[11px] space-y-2 anim-modal">
+          <div className="font-semibold text-[12px]">Welcome to SheetAlign</div>
+          <p className="text-[var(--text-muted)] leading-relaxed">
+            1. Drop PDFs or images onto the sheet.<br />
+            2. Use the left tool rail to whiteout, draw, stamp, or add QR codes.<br />
+            3. Press <kbd className="font-mono text-[9.5px] px-1 rounded sa-subtle border">Ctrl+K</kbd> for quick commands or <kbd className="font-mono text-[9.5px] px-1 rounded sa-subtle border">Space</kbd> for Print Preview.
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              setShowOnboarding(false);
+              setSettings((s) => ({ ...s, onboardingDone: true }));
+            }}
+            className="sa-btn-primary h-7 px-3 text-[10.5px]"
+          >
+            Got it
+          </button>
+        </div>
+      )}
+
+      <ContextMenu
+        menu={contextMenu}
+        item={contextItem}
+        onClose={() => setContextMenu(null)}
+        onDuplicate={handleDuplicateItem}
+        onToggleTrim={handleToggleAutoTrim}
+        onToggleBw={(id, en) => handleToggleBwMode(id, en)}
+        onRotate={handleRotateItem}
+        onToggleLock={handleToggleLockItem}
+        onBringFront={(id) => handleReorderItem(id, 'front')}
+        onSendBack={(id) => handleReorderItem(id, 'back')}
+        onSnapTL={(id) => handleSnapItem(id, 'tl')}
+        onDelete={handleDeleteItem}
+      />
+
+      <CommandPalette open={commandOpen} commands={commands} onClose={() => setCommandOpen(false)} />
+      <CodeGeneratorModal open={codeModalOpen} onClose={() => setCodeModalOpen(false)} onInsert={handleInsertCode} />
+      <SettingsModal open={settingsOpen} settings={settings} sheetsSaved={sheetsSaved} onChange={(patch) => setSettings((s) => ({ ...s, ...patch }))} onClose={() => setSettingsOpen(false)} />
+      <JobHistoryDrawer open={historyOpen} jobs={jobHistory} onClose={() => setHistoryOpen(false)} onClear={() => setJobHistory([])} />
       <HelpModal open={helpOpen} onClose={() => setHelpOpen(false)} />
 
       <PdfImportModal
@@ -1551,23 +1281,22 @@ export function App() {
         open={printOpen}
         sheet={sheet}
         pageCount={pages.length}
-        activePageIndex={Math.max(0, pages.findIndex((p) => p.id === activePageId))}
+        activePageIndex={activePageIdx}
         printers={printers}
         defaultPrinter={defaultPrinter}
         hasVirtualPrinter={hasVirtualPrinter}
         virtualPrinterStatus={virtualPrinterStatus}
         isPrinting={isPrinting}
-        onRefreshPrinters={handleRefreshPrinters}
-        onSendTestJob={handleSendTestJob}
+        onRefreshPrinters={() => sendNativeMessage({ type: 'getPrinters' })}
+        onSendTestJob={() => sendNativeMessage({ type: 'sendTestJob' })}
+        onExportImage={handleExportImage}
         onNativePrint={handleNativePrint}
-        onSystemPrint={handleSystemPrint}
+        onSystemPrint={() => (isNativeDesktop() ? sendNativeMessage({ type: 'systemPrint' }) : window.print())}
         onClose={() => setPrintOpen(false)}
       />
 
-      {/* Exact 1:1 multi-page physical print container */}
-      <PrintSheet sheet={sheet} pages={pages} guides={guides} />
+      <PrintSheet sheet={sheet} pages={pages} guides={guides} settings={settings} />
 
-      {/* Clean monochrome toast notifications */}
       <div className="app-chrome fixed bottom-12 right-4 z-50 flex flex-col gap-1.5 pointer-events-none">
         {toasts.map((t) => (
           <div

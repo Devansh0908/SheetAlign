@@ -803,6 +803,103 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
           </div>
         </div>
       )}
+
+      {/* Whiteout / Cover Box styling */}
+      {selectedItem.kind === 'rect' && (
+        <div className="p-3.5 space-y-2.5">
+          <h3 className="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+            Cover Box Style
+          </h3>
+          <div className="flex items-center gap-1.5">
+            {['#ffffff', '#f5f5f5', '#111111', '#991b1b', '#e5e7eb'].map((hex) => (
+              <button
+                key={hex}
+                type="button"
+                onClick={() => onUpdateItem(selectedItem.id, { fillColor: hex })}
+                className={`w-6 h-6 rounded-full border-2 cursor-pointer transition ${
+                  (selectedItem.fillColor ?? '#ffffff') === hex
+                    ? 'border-[var(--text-primary)] scale-110'
+                    : 'border-[var(--border)]'
+                }`}
+                style={{ backgroundColor: hex }}
+                title={`Fill ${hex}`}
+              />
+            ))}
+          </div>
+          <StepperInput
+            label="Border width (mm)"
+            value={selectedItem.strokeWidthMm ?? 0}
+            min={0}
+            max={4}
+            step={0.2}
+            onChange={(v) => onUpdateItem(selectedItem.id, { strokeWidthMm: v })}
+          />
+        </div>
+      )}
+
+      {/* Stamp styling */}
+      {selectedItem.kind === 'stamp' && (
+        <div className="p-3.5 space-y-2.5">
+          <h3 className="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+            Stamp Text &amp; Color
+          </h3>
+          <input
+            type="text"
+            value={selectedItem.text ?? selectedItem.stampKind ?? 'STAMP'}
+            onChange={(e) => onUpdateItem(selectedItem.id, { text: e.target.value.toUpperCase() }, false)}
+            className="sa-input w-full h-7.5 px-2 text-xs font-bold tracking-wider"
+          />
+          <div className="flex items-center gap-1.5">
+            {TEXT_COLORS.map((hex) => (
+              <button
+                key={hex}
+                type="button"
+                onClick={() => onUpdateItem(selectedItem.id, { color: hex })}
+                className={`w-6 h-6 rounded-full border-2 cursor-pointer transition ${
+                  (selectedItem.color ?? '#111111') === hex
+                    ? 'border-[var(--text-primary)] scale-110'
+                    : 'border-[var(--border)]'
+                }`}
+                style={{ backgroundColor: hex }}
+                title={hex}
+              />
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Drawing stroke styling */}
+      {selectedItem.kind === 'draw' && (
+        <div className="p-3.5 space-y-2.5">
+          <h3 className="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+            Stroke Style
+          </h3>
+          <StepperInput
+            label="Thickness (mm)"
+            value={selectedItem.strokeWidthMm ?? 0.7}
+            min={0.2}
+            max={12}
+            step={0.2}
+            onChange={(v) => onUpdateItem(selectedItem.id, { strokeWidthMm: v })}
+          />
+          <div className="flex items-center gap-1.5">
+            {['#111111', '#991b1b', '#1d4ed8', '#166534', '#fde047', '#737373'].map((hex) => (
+              <button
+                key={hex}
+                type="button"
+                onClick={() => onUpdateItem(selectedItem.id, { color: hex })}
+                className={`w-6 h-6 rounded-full border-2 cursor-pointer transition ${
+                  (selectedItem.color ?? '#111111') === hex
+                    ? 'border-[var(--text-primary)] scale-110'
+                    : 'border-[var(--border)]'
+                }`}
+                style={{ backgroundColor: hex }}
+                title={hex}
+              />
+            ))}
+          </div>
+        </div>
+      )}
     </aside>
   );
 };

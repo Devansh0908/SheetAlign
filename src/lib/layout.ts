@@ -124,56 +124,93 @@ function fitItemIntoSlot(item: SheetItem, slot: RectMm): SheetItem {
   };
 }
 
-function buildGridSlots(count: 2 | 4 | 6, sheet: SheetConfig): RectMm[] {
+function buildGridSlots(count: 2 | 4 | 6, sheet: SheetConfig, sampleItem?: SheetItem): RectMm[] {
   const m = sheet.marginMm;
   const gap = sheet.gapMm;
   const usableW = Math.max(10, sheet.widthMm - m * 2);
   const usableH = Math.max(10, sheet.heightMm - m * 2);
 
-  if (count === 2) {
-    if (sheet.heightMm >= sheet.widthMm) {
-      const slotH = (usableH - gap) / 2;
-      return [
-        { xMm: m, yMm: m, widthMm: usableW, heightMm: slotH },
-        { xMm: m, yMm: m + slotH + gap, widthMm: usableW, heightMm: slotH },
-      ];
+  const makeSlots = (cols: number, rows: number): RectMm[] => {
+    const slotW = (usableW - gap * (cols - 1)) / cols;
+    const slotH = (usableH - gap * (rows - 1)) / rows;
+    const slots: RectMm[] = [];
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        slots.push({
+          xMm: m + c * (slotW + gap),
+          yMm: m + r * (slotH + gap),
+          widthMm: slotW,
+          heightMm: slotH,
+        });
+      }
     }
-    const slotW = (usableW - gap) / 2;
-    return [
-      { xMm: m, yMm: m, widthMm: slotW, heightMm: usableH },
-      { xMm: m + slotW + gap, yMm: m, widthMm: slotW, heightMm: usableH },
+    return slots;
+  };
+
+  // Pick the cols x rows arrangement that gives the LARGEST legible fit
+  // while strictly preserving every item's original orientation/rotation!
+  let candidates: Array<[number, number]>;
+  if (count === 2) {
+    candidates = [
+      [1, 2],
+      [2, 1],
+    ];
+  } else if (count === 4) {
+    candidates = [[2, 2]];
+  } else {
+    // 6-Up: compare 3x2 (tall portrait slots on portrait A4) vs 2x3 (wide landscape slots)
+    candidates = [
+      [3, 2],
+      [2, 3],
     ];
   }
 
-  const cols = count === 4 ? 2 : sheet.heightMm >= sheet.widthMm ? 2 : 3;
-  const rows = count / cols;
-  const slotW = (usableW - gap * (cols - 1)) / cols;
-  const slotH = (usableH - gap * (rows - 1)) / rows;
-  const slots: RectMm[] = [];
-  for (let r = 0; r < rows; r++) {
-    for (let c = 0; c < cols; c++) {
-      slots.push({
-        xMm: m + c * (slotW + gap),
-        yMm: m + r * (slotH + gap),
-        widthMm: slotW,
-        heightMm: slotH,
-      });
+  if (candidates.length === 1) {
+    return makeSlots(candidates[0][0], candidates[0][1]);
+  }
+
+  const refAabb = sampleItem
+    ? getItemAABB(sampleItem)
+    : {
+        xMm: 0,
+        yMm: 0,
+        widthMm: sheet.widthMm >= sheet.heightMm ? 150 : 100,
+        heightMm: sheet.widthMm >= sheet.heightMm ? 100 : 150,
+      };
+
+  let bestCols = candidates[0][0];
+  let bestRows = candidates[0][1];
+  let bestScale = -1;
+
+  for (const [cols, rows] of candidates) {
+    const slotW = (usableW - gap * (cols - 1)) / cols;
+    const slotH = (usableH - gap * (rows - 1)) / rows;
+    const fitScale = Math.min(
+      slotW / Math.max(0.1, refAabb.widthMm),
+      slotH / Math.max(0.1, refAabb.heightMm)
+    );
+    if (fitScale > bestScale) {
+      bestScale = fitScale;
+      bestCols = cols;
+      bestRows = rows;
     }
   }
-  return slots;
+
+  return makeSlots(bestCols, bestRows);
 }
 
 export function applyGridPreset(
   count: 2 | 4 | 6,
   items: SheetItem[],
-  _selectedItemId: string | null,
+  selectedItemId: string | null,
   sheet: SheetConfig
 ): { items: SheetItem[]; note: string } {
   if (items.length === 0) {
     return { items, note: 'Add an image, PDF, or text item first.' };
   }
 
-  const slots = buildGridSlots(count, sheet);
+  const sample = (selectedItemId ? items.find((it) => it.id === selectedItemId) : null) ?? items[0];
+  const slots = buildGridSlots(count, sheet, sample);
 
   if (items.length === 1) {
     const source = items[0];
@@ -184,7 +221,7 @@ export function applyGridPreset(
           : { ...source, id: uid('item'), name: `${source.name} (${idx + 1})` };
       return fitItemIntoSlot(clone, slot);
     });
-    return { items: placed, note: `Tiled ${count} copies onto the sheet.` };
+    return { items: placed, note: `Tiled ${count} copies onto the sheet (orientation preserved).` };
   }
 
   const arranged = items.map((item, idx) => {

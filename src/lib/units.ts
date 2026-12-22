@@ -1,4 +1,4 @@
-import { CropInsets, Orientation, PaperPresetId, Selection, SheetItem } from '../types';
+import { CropInsets, DisplayUnit, Orientation, PaperPresetId, Selection, SheetItem } from '../types';
 
 export const MM_TO_PT = 72 / 25.4; // 2.834645669291339
 export const PT_TO_MM = 25.4 / 72; // 0.35277777777777775
@@ -158,4 +158,22 @@ export function applyThresholdToRgba(data: Uint8ClampedArray, threshold = 185): 
     data[i + 2] = v;
     data[i + 3] = 255;
   }
+}
+
+export function mmToUnit(mm: number, unit: DisplayUnit): number {
+  if (unit === 'cm') return round1(mm / 10);
+  if (unit === 'in') return Math.round((mm / 25.4) * 100) / 100;
+  return round1(mm);
+}
+
+export function unitToMm(val: number, unit: DisplayUnit): number {
+  if (unit === 'cm') return round1(val * 10);
+  if (unit === 'in') return round1(val * 25.4);
+  return round1(val);
+}
+
+export function formatLength(mm: number, unit: DisplayUnit): string {
+  if (unit === 'cm') return `${(mm / 10).toFixed(1)} cm`;
+  if (unit === 'in') return `${(mm / 25.4).toFixed(2)} in`;
+  return `${round1(mm)} mm`;
 }

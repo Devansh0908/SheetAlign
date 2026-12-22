@@ -291,7 +291,7 @@ namespace SheetAlignSetup
 
             Controls.Add(new Label
             {
-                Text = "Print Layout Studio · v3.1.3  (Native Desktop App Installer)",
+                Text = "Print Layout Studio · v4.0.0  (Native Desktop App Installer)",
                 Location = new Point(89, 55),
                 AutoSize = true,
                 Font = new Font("Segoe UI", 8.8f),
@@ -449,7 +449,7 @@ namespace SheetAlignSetup
                     if (key != null)
                     {
                         key.SetValue("DisplayName", "SheetAlign");
-                        key.SetValue("DisplayVersion", "3.1.3");
+                        key.SetValue("DisplayVersion", "4.0.0");
                         key.SetValue("Publisher", "SheetAlign Studio");
                         key.SetValue("DisplayIcon", targetIco);
                         key.SetValue("InstallLocation", installDir);

@@ -2,13 +2,16 @@ import { describe, expect, it } from 'vitest';
 import { PDFDocument, rgb, StandardFonts } from 'pdf-lib';
 import {
   applyThresholdToRgba,
+  formatLength,
   getCropClipPath,
   getPresetDimensions,
   getRotatedAABB,
   getSelectedItemIds,
   hasCrop,
   MM_TO_PT,
+  mmToUnit,
   rectsOverlap,
+  unitToMm,
 } from '../lib/units';
 import {
   alignItemsGroup,
@@ -182,9 +185,72 @@ describe('Layout Engine', () => {
     expect(distributedH.map((i) => i.xMm)).toEqual([10, 70, 130]);
   });
 
-  it('ships valid built-in sheet presets (#5)', () => {
-    expect(BUILT_IN_PRESETS.length).toBeGreaterThanOrEqual(3);
+  it('ships valid built-in sheet presets and courier profiles (#5)', () => {
+    expect(BUILT_IN_PRESETS.length).toBeGreaterThanOrEqual(6);
     expect(BUILT_IN_PRESETS.some((p) => p.usedZones.length > 0)).toBe(true);
+    expect(BUILT_IN_PRESETS.some((p) => p.category === 'courier' && p.gridCount === 4)).toBe(true);
+    expect(BUILT_IN_PRESETS.some((p) => p.category === 'courier' && p.gridCount === 6)).toBe(true);
+  });
+
+  it('preserves orientation & picks optimal 6-Up grid (3x2 portrait vs 2x3 landscape)', () => {
+    const portraitLabel = makeItem({ widthMm: 100, heightMm: 150, rotation: 0 });
+    const p6 = applyGridPreset(6, [portraitLabel], portraitLabel.id, A4);
+    expect(p6.items).toHaveLength(6);
+    // All 6 items keep original portrait orientation (rotation === 0, height > width)
+    for (const it of p6.items) {
+      expect(it.rotation).toBe(0);
+      expect(it.heightMm).toBeGreaterThan(it.widthMm);
+    }
+    // Optimal 3x2 grid on A4 Portrait has 3 distinct X columns and 2 distinct Y rows
+    expect(new Set(p6.items.map((i) => Math.round(i.xMm))).size).toBe(3);
+    expect(new Set(p6.items.map((i) => Math.round(i.yMm))).size).toBe(2);
+
+    // Landscape labels pick 2x3 wide grid while keeping landscape orientation (width > height)
+    const landscapeLabel = makeItem({ widthMm: 150, heightMm: 100, rotation: 0 });
+    const l6 = applyGridPreset(6, [landscapeLabel], landscapeLabel.id, A4);
+    expect(new Set(l6.items.map((i) => Math.round(i.xMm))).size).toBe(2);
+    expect(new Set(l6.items.map((i) => Math.round(i.yMm))).size).toBe(3);
+    for (const it of l6.items) {
+      expect(it.rotation).toBe(0);
+      expect(it.widthMm).toBeGreaterThan(it.heightMm);
+    }
+  });
+
+  it('converts and formats units cleanly (mm / cm / in)', () => {
+    expect(mmToUnit(100, 'mm')).toBe(100);
+    expect(mmToUnit(100, 'cm')).toBe(10);
+    expect(mmToUnit(25.4, 'in')).toBe(1);
+    expect(unitToMm(1, 'in')).toBe(25.4);
+    expect(formatLength(50, 'cm')).toBe('5.0 cm');
+  });
+});
+
+describe('v4 PDF Editor Vector Export', () => {
+  it('exports whiteout rects, stamps, drawings, watermark, footer & calibration offset cleanly', async () => {
+    const items: SheetItem[] = [
+      { id: 'r1', kind: 'rect', name: 'Whiteout', xMm: 10, yMm: 10, widthMm: 40, heightMm: 15, rotation: 0, lockAspect: false, fillColor: '#ffffff', strokeWidthMm: 0.4, strokeColor: '#111111' },
+      { id: 's1', kind: 'stamp', name: 'PAID', stampKind: 'PAID', text: 'PAID', xMm: 60, yMm: 10, widthMm: 34, heightMm: 13, rotation: -8, lockAspect: true, color: '#111111' },
+      { id: 'd1', kind: 'draw', name: 'Arrow', drawKind: 'arrow', xMm: 10, yMm: 40, widthMm: 50, heightMm: 20, rotation: 0, lockAspect: false, color: '#991b1b', strokeWidthMm: 0.8, points: [{ x: 0, y: 0.5 }, { x: 1, y: 0.5 }] },
+      { id: 'd2', kind: 'draw', name: 'Ellipse', drawKind: 'ellipse', xMm: 70, yMm: 40, widthMm: 30, heightMm: 20, rotation: 0, lockAspect: false, color: '#111111', strokeWidthMm: 0.7, points: [{ x: 0, y: 0 }, { x: 1, y: 1 }] },
+    ];
+    const bytes = await exportSheetsToPdf(
+      A4,
+      [{ id: 'p1', name: 'Sheet 1', items, usedZones: [] }],
+      GUIDES,
+      {
+        settings: {
+          printerOffsetXMm: 1.5,
+          printerOffsetYMm: -1,
+          inkSaver: true,
+          watermarkText: 'COPY',
+          footerEnabled: true,
+          footerPrefix: 'Batch #42',
+        },
+      }
+    );
+    const parsed = await PDFDocument.load(bytes);
+    expect(parsed.getPageCount()).toBe(1);
+    expect(bytes.length).toBeGreaterThan(800);
   });
 });
 
