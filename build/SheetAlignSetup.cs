@@ -4,6 +4,7 @@ using System.Drawing;
 using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
@@ -11,7 +12,54 @@ namespace SheetAlignSetup
 {
     internal static class Program
     {
+        [DllImport("dwmapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
         private static readonly string[] SupportedExts = { ".pdf", ".png", ".jpg", ".jpeg", ".webp" };
+
+        internal static void EnableDarkTitleBar(IntPtr handle)
+        {
+            try
+            {
+                int useDark = 1;
+                if (DwmSetWindowAttribute(handle, 20, ref useDark, sizeof(int)) != 0)
+                    DwmSetWindowAttribute(handle, 19, ref useDark, sizeof(int));
+            }
+            catch { }
+        }
+
+        /// <summary>
+        /// Stops any running SheetAlign.exe processes (main app or --watch-spool daemon)
+        /// so upgrades and uninstalls never hit "file is being used by another process".
+        /// </summary>
+        internal static void StopRunningSheetAlign()
+        {
+            int selfId = Process.GetCurrentProcess().Id;
+            try
+            {
+                foreach (Process p in Process.GetProcessesByName("SheetAlign"))
+                {
+                    if (p.Id == selfId) continue;
+                    try
+                    {
+                        if (p.MainWindowHandle != IntPtr.Zero)
+                        {
+                            p.CloseMainWindow();
+                            p.WaitForExit(1500);
+                        }
+                        if (!p.HasExited)
+                        {
+                            p.Kill();
+                            p.WaitForExit(3000);
+                        }
+                    }
+                    catch { }
+                    finally { p.Dispose(); }
+                }
+            }
+            catch { }
+            Thread.Sleep(250);
+        }
 
         [STAThread]
         private static void Main(string[] args)
@@ -108,6 +156,7 @@ namespace SheetAlignSetup
 
             try
             {
+                Program.StopRunningSheetAlign();
                 string dir = GetInstallDir();
                 string desktopLnk = Path.Combine(
                     Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
@@ -191,6 +240,7 @@ namespace SheetAlignSetup
             Font = new Font("Segoe UI", 9.5f, FontStyle.Regular);
 
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+            HandleCreated += (s, e) => Program.EnableDarkTitleBar(Handle);
 
             var logoBox = new PictureBox
             {
@@ -215,7 +265,7 @@ namespace SheetAlignSetup
 
             Controls.Add(new Label
             {
-                Text = "Print Layout Studio · v3.0  (Native Desktop App Installer)",
+                Text = "Print Layout Studio · v3.1.1  (Native Desktop App Installer)",
                 Location = new Point(89, 55),
                 AutoSize = true,
                 Font = new Font("Segoe UI", 8.8f),
@@ -312,8 +362,13 @@ namespace SheetAlignSetup
                 string installDir = Program.GetInstallDir();
                 Directory.CreateDirectory(installDir);
 
+                _statusLbl.Text = "Closing running SheetAlign instances...";
+                _progress.Value = 15;
+                Application.DoEvents();
+                Program.StopRunningSheetAlign();
+
                 _statusLbl.Text = "Extracting application files...";
-                _progress.Value = 25;
+                _progress.Value = 30;
                 Application.DoEvents();
 
                 string targetExe = Path.Combine(installDir, "SheetAlign.exe");
@@ -368,7 +423,7 @@ namespace SheetAlignSetup
                     if (key != null)
                     {
                         key.SetValue("DisplayName", "SheetAlign");
-                        key.SetValue("DisplayVersion", "3.0.0");
+                        key.SetValue("DisplayVersion", "3.1.1");
                         key.SetValue("Publisher", "SheetAlign Studio");
                         key.SetValue("DisplayIcon", targetIco);
                         key.SetValue("InstallLocation", installDir);
@@ -425,11 +480,23 @@ namespace SheetAlignSetup
 
         private static void ExtractResource(string name, string destPath)
         {
-            using (Stream s = Assembly.GetExecutingAssembly().GetManifestResourceStream(name))
+            for (int attempt = 0; attempt < 6; attempt++)
             {
-                if (s == null) throw new InvalidOperationException("Missing resource: " + name);
-                using (var fs = File.Create(destPath))
-                    s.CopyTo(fs);
+                try
+                {
+                    using (Stream s = Assembly.GetExecutingAssembly().GetManifestResourceStream(name))
+                    {
+                        if (s == null) throw new InvalidOperationException("Missing resource: " + name);
+                        using (var fs = File.Create(destPath))
+                            s.CopyTo(fs);
+                    }
+                    return;
+                }
+                catch (IOException)
+                {
+                    if (attempt == 5) throw;
+                    Thread.Sleep(300);
+                }
             }
         }
 
