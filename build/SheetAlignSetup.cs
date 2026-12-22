@@ -29,8 +29,8 @@ namespace SheetAlignSetup
         }
 
         /// <summary>
-        /// Stops any running SheetAlign.exe processes (main app or --watch-spool daemon)
-        /// so upgrades and uninstalls never hit "file is being used by another process".
+        /// Stops any running SheetAlign.exe processes (main app or --watch-spool daemon).
+        /// If a previous watcher was launched elevated (Admin), prompts standard UAC once to close it.
         /// </summary>
         internal static void StopRunningSheetAlign()
         {
@@ -58,7 +58,33 @@ namespace SheetAlignSetup
                 }
             }
             catch { }
-            Thread.Sleep(250);
+
+            // If an elevated SheetAlign.exe (from old Admin printer script) is still alive, request UAC once to stop it
+            bool anyLeft = false;
+            foreach (Process p in Process.GetProcessesByName("SheetAlign"))
+            {
+                if (p.Id != selfId) anyLeft = true;
+                p.Dispose();
+            }
+
+            if (anyLeft)
+            {
+                try
+                {
+                    var psi = new ProcessStartInfo("taskkill.exe")
+                    {
+                        Arguments = "/F /IM SheetAlign.exe /T",
+                        Verb = "runas",
+                        UseShellExecute = true,
+                        WindowStyle = ProcessWindowStyle.Hidden,
+                    };
+                    var kp = Process.Start(psi);
+                    if (kp != null) kp.WaitForExit(8000);
+                }
+                catch { }
+            }
+
+            Thread.Sleep(350);
         }
 
         [STAThread]
@@ -265,7 +291,7 @@ namespace SheetAlignSetup
 
             Controls.Add(new Label
             {
-                Text = "Print Layout Studio · v3.1.1  (Native Desktop App Installer)",
+                Text = "Print Layout Studio · v3.1.2  (Native Desktop App Installer)",
                 Location = new Point(89, 55),
                 AutoSize = true,
                 Font = new Font("Segoe UI", 8.8f),
@@ -423,7 +449,7 @@ namespace SheetAlignSetup
                     if (key != null)
                     {
                         key.SetValue("DisplayName", "SheetAlign");
-                        key.SetValue("DisplayVersion", "3.1.1");
+                        key.SetValue("DisplayVersion", "3.1.2");
                         key.SetValue("Publisher", "SheetAlign Studio");
                         key.SetValue("DisplayIcon", targetIco);
                         key.SetValue("InstallLocation", installDir);

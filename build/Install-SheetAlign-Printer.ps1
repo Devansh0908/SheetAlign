@@ -45,7 +45,8 @@ if (Test-Path $SheetAlignExe) {
   $shortcut.Description = "Watches for jobs printed to the SheetAlign virtual printer"
   $shortcut.Save()
 
-  Start-Process -FilePath $SheetAlignExe -ArgumentList "--watch-spool"
+  # Launch watcher de-elevated via Explorer so it runs as the normal user (never locks future upgrades!)
+  Start-Process -FilePath "explorer.exe" -ArgumentList "`"$lnkPath`""
 }
 
 Write-Host "VIRTUAL_PRINTER_INSTALLED: Printer 'SheetAlign' -> $portPath"
