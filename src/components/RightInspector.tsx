@@ -6,6 +6,7 @@ import {
   AlignEndHorizontal,
   AlignEndVertical,
   AlignHorizontalDistributeCenter,
+  AlignJustify,
   AlignLeft,
   AlignRight,
   AlignStartHorizontal,
@@ -14,9 +15,13 @@ import {
   ArrowDown,
   ArrowUp,
   Bold,
+  BookmarkPlus,
   Contrast,
   Copy,
   Crop,
+  Italic,
+  List,
+  ListOrdered,
   Lock,
   Maximize,
   MoveHorizontal,
@@ -24,10 +29,12 @@ import {
   RotateCcw,
   RotateCw,
   Trash2,
+  Underline,
   Unlock,
 } from 'lucide-react';
 import {
   CropInsets,
+  FontFamily,
   GroupAlignMode,
   SheetConfig,
   SheetItem,
@@ -36,7 +43,8 @@ import {
   UsedZone,
 } from '../types';
 import { getActiveNaturalMm, getItemAABB, hasCrop, normalizeCrop, round1 } from '../lib/units';
-import { StepperInput, ToggleSwitch } from './Controls';
+import { toggleListPrefix } from '../lib/text';
+import { CustomSelect, StepperInput, ToggleSwitch } from './Controls';
 
 interface RightInspectorProps {
   sheet: SheetConfig;
@@ -67,9 +75,22 @@ interface RightInspectorProps {
   onGroupToggleLock: (locked: boolean) => void;
   onUpdateZone: (id: string, patch: Partial<UsedZone>) => void;
   onDeleteZone: (id: string) => void;
+  onAutoFitTextHeight?: (id: string) => void;
+  onSaveSnippet?: (item: SheetItem) => void;
 }
 
 const TEXT_COLORS = ['#111111', '#404040', '#737373', '#991b1b', '#1d4ed8', '#166534'];
+const TEXT_BG_COLORS: Array<{ value: string; label: string }> = [
+  { value: 'transparent', label: 'Transparent' },
+  { value: '#ffffff', label: 'White (cover PDF)' },
+  { value: '#f5f5f5', label: 'Light gray' },
+  { value: '#111111', label: 'Black' },
+];
+const FONT_OPTIONS: Array<{ value: FontFamily; label: string }> = [
+  { value: 'sans', label: 'Sans (Helvetica)' },
+  { value: 'serif', label: 'Serif (Times)' },
+  { value: 'mono', label: 'Mono (Courier)' },
+];
 
 export const RightInspector: React.FC<RightInspectorProps> = ({
   sheet,
@@ -100,6 +121,8 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   onGroupToggleLock,
   onUpdateZone,
   onDeleteZone,
+  onAutoFitTextHeight,
+  onSaveSnippet,
 }) => {
   const sheetArea = sheet.widthMm * sheet.heightMm;
   const usedItemsArea = items.reduce((sum, it) => {
@@ -724,18 +747,49 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
       {/* Text Styling */}
       {selectedItem.kind === 'text' && (
         <div className="p-3.5 space-y-2.5">
-          <h3 className="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-            Typography
-          </h3>
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+              Text &amp; Formatting
+            </h3>
+            <div className="flex items-center gap-2">
+              {onSaveSnippet && (selectedItem.text ?? '').trim().length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => onSaveSnippet(selectedItem)}
+                  className="inline-flex items-center gap-0.5 text-[10px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+                  title="Save as reusable text snippet"
+                >
+                  <BookmarkPlus className="w-3 h-3" /> Save
+                </button>
+              )}
+              {onAutoFitTextHeight && (
+                <button
+                  type="button"
+                  onClick={() => onAutoFitTextHeight(selectedItem.id)}
+                  className="text-[10px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] underline underline-offset-2 cursor-pointer"
+                  title="Adjust box height to fit all wrapped lines"
+                >
+                  Fit Height
+                </button>
+              )}
+            </div>
+          </div>
           <textarea
-            rows={3}
+            rows={4}
             value={selectedItem.text ?? ''}
-            onChange={(e) => onUpdateItem(selectedItem.id, { text: e.target.value })}
-            className="sa-input w-full p-2 resize-y"
-            placeholder="Enter note text…"
+            onChange={(e) => onUpdateItem(selectedItem.id, { text: e.target.value }, false)}
+            className="sa-input w-full p-2 resize-y text-[11.5px] leading-snug"
+            placeholder="Type or paste text from Word, docs, web…"
           />
 
-          <div className="flex items-center gap-2">
+          <CustomSelect<FontFamily>
+            label="Font"
+            value={selectedItem.fontFamily ?? 'sans'}
+            options={FONT_OPTIONS}
+            onChange={(v) => onUpdateItem(selectedItem.id, { fontFamily: v })}
+          />
+
+          <div className="grid grid-cols-2 gap-1.5">
             <StepperInput
               label="Size (pt)"
               value={selectedItem.fontSizePt ?? 12}
@@ -746,7 +800,20 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                 onUpdateItem(selectedItem.id, { fontSizePt: Math.max(6, Math.min(96, Math.round(v))) })
               }
             />
-            <div className="pt-4 flex items-center gap-1">
+            <StepperInput
+              label="Line spacing"
+              value={selectedItem.lineHeight ?? 1.25}
+              min={1}
+              max={2.5}
+              step={0.05}
+              onChange={(v) =>
+                onUpdateItem(selectedItem.id, { lineHeight: Math.max(1, Math.min(2.5, Number(v.toFixed(2)))) })
+              }
+            />
+          </div>
+
+          <div className="flex items-center justify-between gap-1">
+            <div className="flex items-center gap-0.5">
               <button
                 type="button"
                 onClick={() =>
@@ -759,47 +826,200 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                     ? 'bg-[var(--btn-primary-bg)] border-[var(--btn-primary-bg)] text-[var(--btn-primary-fg)]'
                     : 'sa-btn'
                 }`}
-                title="Bold"
+                title="Bold (Ctrl+B)"
               >
                 <Bold className="w-3.5 h-3.5" />
               </button>
-              {(['left', 'center', 'right'] as TextAlign[]).map((align) => {
-                const Icon =
-                  align === 'left' ? AlignLeft : align === 'center' ? AlignCenter : AlignRight;
-                return (
-                  <button
-                    key={align}
-                    type="button"
-                    onClick={() => onUpdateItem(selectedItem.id, { textAlign: align })}
-                    className={`h-7 w-7 rounded border flex items-center justify-center cursor-pointer transition ${
-                      (selectedItem.textAlign ?? 'left') === align
-                        ? 'bg-[var(--bg-active)] border-[var(--border-strong)] text-[var(--text-primary)]'
-                        : 'sa-btn'
-                    }`}
-                    title={`Align ${align}`}
-                  >
-                    <Icon className="w-3.5 h-3.5" />
-                  </button>
-                );
-              })}
+              <button
+                type="button"
+                onClick={() =>
+                  onUpdateItem(selectedItem.id, {
+                    fontStyle: selectedItem.fontStyle === 'italic' ? 'normal' : 'italic',
+                  })
+                }
+                className={`h-7 w-7 rounded border flex items-center justify-center cursor-pointer transition ${
+                  selectedItem.fontStyle === 'italic'
+                    ? 'bg-[var(--btn-primary-bg)] border-[var(--btn-primary-bg)] text-[var(--btn-primary-fg)]'
+                    : 'sa-btn'
+                }`}
+                title="Italic (Ctrl+I)"
+              >
+                <Italic className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onUpdateItem(selectedItem.id, {
+                    textDecoration: selectedItem.textDecoration === 'underline' ? 'none' : 'underline',
+                  })
+                }
+                className={`h-7 w-7 rounded border flex items-center justify-center cursor-pointer transition ${
+                  selectedItem.textDecoration === 'underline'
+                    ? 'bg-[var(--btn-primary-bg)] border-[var(--btn-primary-bg)] text-[var(--btn-primary-fg)]'
+                    : 'sa-btn'
+                }`}
+                title="Underline (Ctrl+U)"
+              >
+                <Underline className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onUpdateItem(selectedItem.id, {
+                    text: toggleListPrefix(selectedItem.text ?? '', 'bullet'),
+                  })
+                }
+                className="h-7 w-7 rounded border sa-btn flex items-center justify-center cursor-pointer transition"
+                title="Toggle bullet list"
+              >
+                <List className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onUpdateItem(selectedItem.id, {
+                    text: toggleListPrefix(selectedItem.text ?? '', 'number'),
+                  })
+                }
+                className="h-7 w-7 rounded border sa-btn flex items-center justify-center cursor-pointer transition"
+                title="Toggle numbered list"
+              >
+                <ListOrdered className="w-3.5 h-3.5" />
+              </button>
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5">
-            {TEXT_COLORS.map((hex) => (
-              <button
-                key={hex}
-                type="button"
-                onClick={() => onUpdateItem(selectedItem.id, { color: hex })}
-                className={`w-6 h-6 rounded-full border-2 cursor-pointer transition ${
-                  (selectedItem.color ?? '#111111') === hex
-                    ? 'border-[var(--text-primary)] scale-110'
-                    : 'border-[var(--border)]'
-                }`}
-                style={{ backgroundColor: hex }}
-                title={hex}
+          <div className="flex items-center gap-1">
+            {(['left', 'center', 'right', 'justify'] as TextAlign[]).map((align) => {
+              const Icon =
+                align === 'left'
+                  ? AlignLeft
+                  : align === 'center'
+                  ? AlignCenter
+                  : align === 'right'
+                  ? AlignRight
+                  : AlignJustify;
+              return (
+                <button
+                  key={align}
+                  type="button"
+                  onClick={() => onUpdateItem(selectedItem.id, { textAlign: align })}
+                  className={`h-7 flex-1 rounded border flex items-center justify-center cursor-pointer transition ${
+                    (selectedItem.textAlign ?? 'left') === align
+                      ? 'bg-[var(--bg-active)] border-[var(--border-strong)] text-[var(--text-primary)]'
+                      : 'sa-btn'
+                  }`}
+                  title={`Align ${align}`}
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="space-y-1">
+            <span className="text-[10px] text-[var(--text-muted)] block">Text Color</span>
+            <div className="flex items-center gap-1.5">
+              {TEXT_COLORS.map((hex) => (
+                <button
+                  key={hex}
+                  type="button"
+                  onClick={() => onUpdateItem(selectedItem.id, { color: hex })}
+                  className={`w-6 h-6 rounded-full border-2 cursor-pointer transition ${
+                    (selectedItem.color ?? '#111111') === hex
+                      ? 'border-[var(--text-primary)] scale-110'
+                      : 'border-[var(--border)]'
+                  }`}
+                  style={{ backgroundColor: hex }}
+                  title={hex}
+                />
+              ))}
+              <input
+                type="color"
+                value={selectedItem.color ?? '#111111'}
+                onChange={(e) => onUpdateItem(selectedItem.id, { color: e.target.value }, false)}
+                onBlur={() => onUpdateItem(selectedItem.id, { color: selectedItem.color ?? '#111111' }, true)}
+                className="w-6 h-6 rounded-full border border-[var(--border)] cursor-pointer bg-transparent p-0"
+                title="Custom text color"
               />
-            ))}
+            </div>
+          </div>
+
+          <div className="pt-2 border-t border-[var(--border)] space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="space-y-1">
+                <span className="text-[10px] text-[var(--text-muted)] block">Box Fill</span>
+                <div className="flex items-center gap-1.5">
+                  {TEXT_BG_COLORS.map((bg) => {
+                    const active = (selectedItem.fillColor ?? 'transparent') === bg.value;
+                    return (
+                      <button
+                        key={bg.value}
+                        type="button"
+                        onClick={() => onUpdateItem(selectedItem.id, { fillColor: bg.value })}
+                        className={`w-5.5 h-5.5 rounded-full border-2 cursor-pointer transition relative overflow-hidden ${
+                          active ? 'border-[var(--text-primary)] scale-110' : 'border-[var(--border)]'
+                        }`}
+                        style={
+                          bg.value === 'transparent'
+                            ? {
+                                backgroundImage:
+                                  'linear-gradient(135deg, transparent 44%, #991b1b 45%, #991b1b 55%, transparent 56%)',
+                                backgroundColor: 'var(--bg-subtle)',
+                              }
+                            : { backgroundColor: bg.value }
+                        }
+                        title={bg.label}
+                      />
+                    );
+                  })}
+                </div>
+              </div>
+              <div className="space-y-1">
+                <span className="text-[10px] text-[var(--text-muted)] block">Border Color</span>
+                <input
+                  type="color"
+                  value={selectedItem.strokeColor ?? '#111111'}
+                  onChange={(e) => onUpdateItem(selectedItem.id, { strokeColor: e.target.value }, false)}
+                  className="w-6 h-6 rounded-full border border-[var(--border)] cursor-pointer bg-transparent p-0"
+                  title="Custom border color"
+                />
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              <StepperInput
+                label="Padding (mm)"
+                value={selectedItem.paddingMm ?? 0}
+                min={0}
+                max={8}
+                step={0.5}
+                onChange={(v) => onUpdateItem(selectedItem.id, { paddingMm: v })}
+              />
+              <StepperInput
+                label="Border (mm)"
+                value={selectedItem.strokeWidthMm ?? 0}
+                min={0}
+                max={3}
+                step={0.2}
+                onChange={(v) => onUpdateItem(selectedItem.id, { strokeWidthMm: v })}
+              />
+              <StepperInput
+                label="Tracking (pt)"
+                value={selectedItem.letterSpacingPt ?? 0}
+                min={-1}
+                max={5}
+                step={0.2}
+                onChange={(v) => onUpdateItem(selectedItem.id, { letterSpacingPt: v })}
+              />
+              <StepperInput
+                label="Radius (mm)"
+                value={selectedItem.borderRadiusMm ?? 0}
+                min={0}
+                max={12}
+                step={0.5}
+                onChange={(v) => onUpdateItem(selectedItem.id, { borderRadiusMm: v })}
+              />
+            </div>
           </div>
         </div>
       )}
@@ -811,7 +1031,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
             Cover Box Style
           </h3>
           <div className="flex items-center gap-1.5">
-            {['#ffffff', '#f5f5f5', '#111111', '#991b1b', '#e5e7eb'].map((hex) => (
+            {['transparent', '#ffffff', '#f5f5f5', '#111111', '#991b1b', '#e5e7eb'].map((hex) => (
               <button
                 key={hex}
                 type="button"
@@ -821,19 +1041,47 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                     ? 'border-[var(--text-primary)] scale-110'
                     : 'border-[var(--border)]'
                 }`}
-                style={{ backgroundColor: hex }}
+                style={
+                  hex === 'transparent'
+                    ? {
+                        backgroundImage:
+                          'linear-gradient(135deg, transparent 44%, #991b1b 45%, #991b1b 55%, transparent 56%)',
+                        backgroundColor: 'var(--bg-subtle)',
+                      }
+                    : { backgroundColor: hex }
+                }
                 title={`Fill ${hex}`}
               />
             ))}
           </div>
-          <StepperInput
-            label="Border width (mm)"
-            value={selectedItem.strokeWidthMm ?? 0}
-            min={0}
-            max={4}
-            step={0.2}
-            onChange={(v) => onUpdateItem(selectedItem.id, { strokeWidthMm: v })}
-          />
+          <div className="grid grid-cols-2 gap-1.5">
+            <StepperInput
+              label="Border (mm)"
+              value={selectedItem.strokeWidthMm ?? 0}
+              min={0}
+              max={4}
+              step={0.2}
+              onChange={(v) => onUpdateItem(selectedItem.id, { strokeWidthMm: v })}
+            />
+            <StepperInput
+              label="Radius (mm)"
+              value={selectedItem.borderRadiusMm ?? 0}
+              min={0}
+              max={15}
+              step={0.5}
+              onChange={(v) => onUpdateItem(selectedItem.id, { borderRadiusMm: v })}
+            />
+          </div>
+          <div className="flex items-center justify-between">
+            <span className="text-[10px] text-[var(--text-muted)]">Border Color</span>
+            <input
+              type="color"
+              value={selectedItem.strokeColor ?? '#111111'}
+              onChange={(e) => onUpdateItem(selectedItem.id, { strokeColor: e.target.value }, false)}
+              className="w-6 h-6 rounded-full border border-[var(--border)] cursor-pointer bg-transparent p-0"
+              title="Custom border color"
+            />
+          </div>
         </div>
       )}
 

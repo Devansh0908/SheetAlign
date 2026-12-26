@@ -1,5 +1,6 @@
 import { AppSettings, GuideSettings, SheetConfig, SheetPage } from '../types';
 import { getActiveDataUrl, getCropClipPath, PT_TO_MM } from './units';
+import { getCssFontFamily, wrapTextLines } from './text';
 
 function loadImg(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
@@ -8,6 +9,76 @@ function loadImg(src: string): Promise<HTMLImageElement> {
     img.onerror = () => reject(new Error('Failed to load image'));
     img.src = src;
   });
+}
+
+function traceRoundedRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number
+): void {
+  const rad = Math.max(0, Math.min(r, w / 2, h / 2));
+  ctx.beginPath();
+  if (rad <= 0.1) {
+    ctx.rect(x, y, w, h);
+    return;
+  }
+  ctx.moveTo(x + rad, y);
+  ctx.lineTo(x + w - rad, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + rad);
+  ctx.lineTo(x + w, y + h - rad);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - rad, y + h);
+  ctx.lineTo(x + rad, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - rad);
+  ctx.lineTo(x, y + rad);
+  ctx.quadraticCurveTo(x, y, x + rad, y);
+  ctx.closePath();
+}
+
+function drawCanvasTextLine(
+  ctx: CanvasRenderingContext2D,
+  line: string,
+  xLeft: number,
+  y: number,
+  innerW: number,
+  align: 'left' | 'center' | 'right' | 'justify',
+  isLastInParagraph: boolean,
+  fs: number,
+  underline: boolean,
+  letterSpacingPx: number
+): void {
+  const supportsLS = 'letterSpacing' in ctx;
+  if (supportsLS) {
+    (ctx as CanvasRenderingContext2D & { letterSpacing: string }).letterSpacing =
+      letterSpacingPx ? `${letterSpacingPx}px` : '0px';
+  }
+  const tw = ctx.measureText(line).width;
+
+  if (align === 'justify' && !isLastInParagraph && line.includes(' ') && tw < innerW) {
+    const words = line.split(/\s+/).filter(Boolean);
+    if (words.length > 1) {
+      const wordsW = words.reduce((sum, wd) => sum + ctx.measureText(wd).width, 0);
+      const extraGap = (innerW - wordsW) / (words.length - 1);
+      ctx.textAlign = 'left';
+      let curX = xLeft;
+      for (const wd of words) {
+        ctx.fillText(wd, curX, y);
+        curX += ctx.measureText(wd).width + extraGap;
+      }
+      if (underline) ctx.fillRect(xLeft, y + fs * 1.03, innerW, Math.max(1, fs * 0.065));
+      return;
+    }
+  }
+
+  ctx.textAlign = align === 'center' ? 'center' : align === 'right' ? 'right' : 'left';
+  const tx = align === 'center' ? xLeft + innerW / 2 : align === 'right' ? xLeft + innerW : xLeft;
+  ctx.fillText(line, tx, y);
+  if (underline && line.length > 0) {
+    const ux = align === 'center' ? tx - tw / 2 : align === 'right' ? tx - tw : tx;
+    ctx.fillRect(ux, y + fs * 1.03, tw, Math.max(1, fs * 0.065));
+  }
 }
 
 /**
@@ -91,12 +162,16 @@ export async function exportPageToImage(
         ctx.restore();
       }
     } else if (item.kind === 'rect') {
-      ctx.fillStyle = item.fillColor ?? '#ffffff';
-      ctx.fillRect(-w / 2, -h / 2, w, h);
+      const rPx = (item.borderRadiusMm ?? 0) * pxPerMm;
+      traceRoundedRect(ctx, -w / 2, -h / 2, w, h, rPx);
+      if (item.fillColor && item.fillColor !== 'transparent') {
+        ctx.fillStyle = item.fillColor;
+        ctx.fill();
+      }
       if (item.strokeWidthMm && item.strokeWidthMm > 0) {
         ctx.strokeStyle = item.strokeColor ?? '#111111';
         ctx.lineWidth = item.strokeWidthMm * pxPerMm;
-        ctx.strokeRect(-w / 2, -h / 2, w, h);
+        ctx.stroke();
       }
     } else if (item.kind === 'stamp') {
       const col = item.color ?? '#111111';
@@ -143,16 +218,53 @@ export async function exportPageToImage(
           ctx.stroke();
         }
       }
-    } else if (item.kind === 'text' && item.text) {
-      const fs = (item.fontSizePt ?? 12) * PT_TO_MM * pxPerMm;
-      ctx.fillStyle = item.color ?? '#111111';
-      ctx.font = `${item.fontWeight === 'bold' ? 700 : 400} ${fs}px Helvetica, Arial, sans-serif`;
-      ctx.textBaseline = 'top';
-      ctx.textAlign = item.textAlign ?? 'left';
-      const tx = item.textAlign === 'center' ? 0 : item.textAlign === 'right' ? w / 2 : -w / 2;
-      item.text.split(/\r?\n/).forEach((line, i) => {
-        ctx.fillText(line, tx, -h / 2 + i * fs * 1.25);
-      });
+    } else if (item.kind === 'text') {
+      const pad = (item.paddingMm ?? 0) * pxPerMm;
+      const rPx = (item.borderRadiusMm ?? 0) * pxPerMm;
+      traceRoundedRect(ctx, -w / 2, -h / 2, w, h, rPx);
+      if (item.fillColor && item.fillColor !== 'transparent') {
+        ctx.fillStyle = item.fillColor;
+        ctx.fill();
+      }
+      if ((item.strokeWidthMm ?? 0) > 0) {
+        ctx.strokeStyle = item.strokeColor ?? '#111111';
+        ctx.lineWidth = (item.strokeWidthMm ?? 0) * pxPerMm;
+        ctx.stroke();
+      }
+      if (item.text) {
+        const fs = (item.fontSizePt ?? 12) * PT_TO_MM * pxPerMm;
+        const lh = fs * (item.lineHeight ?? 1.25);
+        const lsPx = (item.letterSpacingPt ?? 0) * PT_TO_MM * pxPerMm;
+        const col = item.color ?? '#111111';
+        ctx.fillStyle = col;
+        ctx.font = `${item.fontStyle === 'italic' ? 'italic ' : ''}${item.fontWeight === 'bold' ? 700 : 400} ${fs}px ${getCssFontFamily(item.fontFamily)}`;
+        ctx.textBaseline = 'top';
+        const innerW = Math.max(4, w - pad * 2);
+        const align = item.textAlign ?? 'left';
+        const rawParas = item.text.replace(/\r\n/g, '\n').split('\n');
+        let lineIdx = 0;
+        for (const para of rawParas) {
+          const wrapped = wrapTextLines(para, innerW, (s) => ctx.measureText(s).width);
+          wrapped.forEach((line, wIdx) => {
+            const ly = -h / 2 + pad + lineIdx * lh;
+            if (ly <= h / 2 + fs) {
+              drawCanvasTextLine(
+                ctx,
+                line,
+                -w / 2 + pad,
+                ly,
+                innerW,
+                align,
+                wIdx === wrapped.length - 1,
+                fs,
+                item.textDecoration === 'underline',
+                lsPx
+              );
+            }
+            lineIdx++;
+          });
+        }
+      }
     }
 
     ctx.restore();

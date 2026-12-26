@@ -10,35 +10,44 @@ import {
   PenTool,
   QrCode,
   Stamp,
+  Table2,
   Type,
   Upload,
   X,
 } from 'lucide-react';
-import { EditorTool, SavedAsset, StampKind } from '../types';
+import { EditorTool, SavedAsset, SavedSnippet, StampKind } from '../types';
 import { STAMP_OPTIONS } from '../lib/generators';
 
 interface ToolRailProps {
   activeTool: EditorTool;
   savedAssets: SavedAsset[];
+  savedSnippets: SavedSnippet[];
   onSelectTool: (tool: EditorTool) => void;
   onAddText: () => void;
   onAddStamp: (kind: StampKind) => void;
   onOpenCodeModal: () => void;
+  onOpenMailMerge: () => void;
   onPlaceSavedAsset: (asset: SavedAsset) => void;
   onUploadSavedAsset: (file: File) => void;
   onDeleteSavedAsset: (id: string) => void;
+  onPlaceSnippet: (snippet: SavedSnippet) => void;
+  onDeleteSnippet: (id: string) => void;
 }
 
 export const ToolRail: React.FC<ToolRailProps> = ({
   activeTool,
   savedAssets,
+  savedSnippets,
   onSelectTool,
   onAddText,
   onAddStamp,
   onOpenCodeModal,
+  onOpenMailMerge,
   onPlaceSavedAsset,
   onUploadSavedAsset,
   onDeleteSavedAsset,
+  onPlaceSnippet,
+  onDeleteSnippet,
 }) => {
   const [stampOpen, setStampOpen] = useState(false);
   const assetInputRef = useRef<HTMLInputElement>(null);
@@ -206,6 +215,41 @@ export const ToolRail: React.FC<ToolRailProps> = ({
                 </div>
               )}
             </div>
+            <div className="pt-2 border-t border-[var(--border)] space-y-1.5">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)] block">
+                Saved Text Snippets
+              </span>
+              {savedSnippets.length === 0 ? (
+                <p className="text-[10px] text-[var(--text-muted)]">
+                  Select a text box and click &ldquo;Save&rdquo; in Inspector to reuse addresses or notes.
+                </p>
+              ) : (
+                <div className="space-y-1 max-h-28 overflow-y-auto">
+                  {savedSnippets.map((sn) => (
+                    <div
+                      key={sn.id}
+                      onClick={() => {
+                        onPlaceSnippet(sn);
+                        setStampOpen(false);
+                      }}
+                      className="flex items-center justify-between gap-2 px-1.5 py-1 rounded hover:bg-[var(--bg-hover)] cursor-pointer text-[11px]"
+                    >
+                      <span className="truncate">{sn.name}</span>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onDeleteSnippet(sn.id);
+                        }}
+                        className="sa-btn-icon p-0.5"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
         )}
       </div>
@@ -220,6 +264,18 @@ export const ToolRail: React.FC<ToolRailProps> = ({
         className="w-8 h-8 rounded-md flex items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition cursor-pointer"
       >
         <QrCode className="w-4 h-4" />
+      </button>
+
+      <button
+        type="button"
+        onClick={() => {
+          onOpenMailMerge();
+          setStampOpen(false);
+        }}
+        title="Bulk Labels from CSV / Excel (Mail Merge)"
+        className="w-8 h-8 rounded-md flex items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition cursor-pointer"
+      >
+        <Table2 className="w-4 h-4" />
       </button>
     </nav>
   );

@@ -1,6 +1,7 @@
 import React from 'react';
 import { AppSettings, GuideSettings, SheetConfig, SheetItem, SheetPage } from '../types';
 import { getActiveDataUrl, getCropClipPath } from '../lib/units';
+import { getCssFontFamily } from '../lib/text';
 
 interface PrintSheetProps {
   sheet: SheetConfig;
@@ -181,11 +182,15 @@ export const PrintSheet: React.FC<PrintSheetProps> = ({ sheet, pages, guides, se
                     style={{
                       width: '100%',
                       height: '100%',
-                      background: item.fillColor ?? '#ffffff',
+                      background:
+                        item.fillColor && item.fillColor !== 'transparent'
+                          ? item.fillColor
+                          : 'transparent',
                       border:
                         (item.strokeWidthMm ?? 0) > 0
                           ? `${item.strokeWidthMm}mm solid ${item.strokeColor ?? '#111111'}`
                           : 'none',
+                      borderRadius: item.borderRadiusMm ? `${item.borderRadiusMm}mm` : undefined,
                       boxSizing: 'border-box',
                     }}
                   />
@@ -219,14 +224,26 @@ export const PrintSheet: React.FC<PrintSheetProps> = ({ sheet, pages, guides, se
                     style={{
                       width: '100%',
                       height: '100%',
-                      fontFamily: 'Helvetica, Arial, sans-serif',
+                      fontFamily: getCssFontFamily(item.fontFamily),
                       fontSize: `${item.fontSizePt ?? 12}pt`,
                       fontWeight: item.fontWeight === 'bold' ? 700 : 400,
+                      fontStyle: item.fontStyle === 'italic' ? 'italic' : 'normal',
+                      textDecoration: item.textDecoration === 'underline' ? 'underline' : 'none',
                       color: item.color ?? '#111111',
                       textAlign: item.textAlign ?? 'left',
-                      lineHeight: 1.25,
+                      lineHeight: item.lineHeight ?? 1.25,
+                      letterSpacing: item.letterSpacingPt ? `${item.letterSpacingPt}pt` : undefined,
+                      padding: `${item.paddingMm ?? 0}mm`,
+                      backgroundColor: item.fillColor && item.fillColor !== 'transparent' ? item.fillColor : 'transparent',
+                      border:
+                        (item.strokeWidthMm ?? 0) > 0
+                          ? `${item.strokeWidthMm}mm solid ${item.strokeColor ?? '#111111'}`
+                          : 'none',
+                      borderRadius: item.borderRadiusMm ? `${item.borderRadiusMm}mm` : undefined,
+                      boxSizing: 'border-box',
                       whiteSpace: 'pre-wrap',
                       wordBreak: 'break-word',
+                      overflow: 'hidden',
                     }}
                   >
                     {item.text}

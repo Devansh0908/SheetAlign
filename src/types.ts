@@ -6,7 +6,8 @@ export type ItemKind = 'image' | 'pdf' | 'text' | 'rect' | 'draw' | 'stamp' | 'q
 export type EditorTool = 'select' | 'text' | 'whiteout' | 'pen' | 'highlighter' | 'line' | 'arrow' | 'ellipse' | 'used-zone';
 export type DrawKind = 'pen' | 'highlighter' | 'line' | 'arrow' | 'ellipse';
 export type StampKind = 'PAID' | 'FRAGILE' | 'COD' | 'URGENT' | 'RETURN' | 'CONFIDENTIAL' | 'COPY' | 'DRAFT';
-export type TextAlign = 'left' | 'center' | 'right';
+export type FontFamily = 'sans' | 'serif' | 'mono';
+export type TextAlign = 'left' | 'center' | 'right' | 'justify';
 export type SnapTarget = 'tl' | 'tr' | 'bl' | 'br' | 'center' | 'top' | 'bottom' | 'left' | 'right';
 export type GroupAlignMode = 'left' | 'center-h' | 'right' | 'top' | 'center-v' | 'bottom';
 export type UsedZonePreset = 'top-half' | 'bottom-half' | 'left-half' | 'right-half';
@@ -106,8 +107,15 @@ export interface SheetItem {
   pageNumber?: number;
   // Text & Stamp fields
   text?: string;
+  fontFamily?: FontFamily;
   fontSizePt?: number;
   fontWeight?: 'normal' | 'bold';
+  fontStyle?: 'normal' | 'italic';
+  textDecoration?: 'none' | 'underline';
+  lineHeight?: number;
+  letterSpacingPt?: number;
+  paddingMm?: number;
+  borderRadiusMm?: number;
   color?: string;
   textAlign?: TextAlign;
   stampKind?: StampKind;
@@ -168,6 +176,18 @@ export interface LayoutProjectFile {
   sheet: SheetConfig;
   guides: GuideSettings;
   pages: SheetPage[];
+  embeddedPdfs?: Record<string, string>;
+}
+
+export interface SavedSnippet {
+  id: string;
+  name: string;
+  text: string;
+  fontFamily?: FontFamily;
+  fontSizePt?: number;
+  fontWeight?: 'normal' | 'bold';
+  paddingMm?: number;
+  fillColor?: string;
 }
 
 export interface SheetPresetTemplate {

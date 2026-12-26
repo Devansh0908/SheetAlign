@@ -1,12 +1,17 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Bold,
   Contrast,
   Copy,
   Crop,
+  Italic,
   Lock,
+  Minus,
+  Plus,
   RotateCw,
   Trash2,
+  Underline,
   Upload,
 } from 'lucide-react';
 import {
@@ -33,6 +38,7 @@ import {
   uid,
 } from '../lib/units';
 import { computeMagneticSnap } from '../lib/layout';
+import { estimateTextBoxSizeMm, getCssFontFamily, isTextOverflowing } from '../lib/text';
 import { DrawItemSvg } from './PrintSheet';
 
 type HandleDir = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
@@ -85,6 +91,10 @@ interface CanvasStageProps {
   onAddEditorItem: (item: SheetItem) => void;
   onExitTool: () => void;
   onUpdateItemText: (id: string, text: string) => void;
+  onUpdateItemPatch?: (id: string, patch: Partial<SheetItem>, recordHistory?: boolean) => void;
+  onAutoFitTextHeight?: (id: string) => void;
+  autoEditItemId?: string | null;
+  onAutoEditConsumed?: () => void;
   onToggleTrim: (id: string, enabled: boolean) => void;
   onToggleBw: (id: string, enabled: boolean) => void;
   onRotateItem: (id: string, delta: number) => void;
@@ -132,6 +142,10 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   onAddEditorItem,
   onExitTool,
   onUpdateItemText,
+  onUpdateItemPatch,
+  onAutoFitTextHeight,
+  autoEditItemId,
+  onAutoEditConsumed,
   onToggleTrim,
   onToggleBw,
   onRotateItem,
@@ -152,6 +166,14 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   const [editingTextId, setEditingTextId] = useState<string | null>(null);
   const [activeReadout, setActiveReadout] = useState<string | null>(null);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
+
+  useEffect(() => {
+    if (!autoEditItemId) return;
+    if (itemsRef.current.some((it) => it.id === autoEditItemId && it.kind === 'text')) {
+      setEditingTextId(autoEditItemId);
+      onAutoEditConsumed?.();
+    }
+  }, [autoEditItemId, items, onAutoEditConsumed]);
 
   const itemsRef = useRef(items);
   itemsRef.current = items;
@@ -731,7 +753,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
                 </div>
                 <p className="text-[13px] font-semibold text-neutral-800">Drop PDFs or images onto this sheet</p>
                 <p className="text-[11px] text-neutral-500 mt-1 max-w-[270px] leading-relaxed">
-                  Paste screenshots with <span className="font-mono">Ctrl+V</span>, press <span className="font-mono">Ctrl+K</span> for commands, or use the tool rail to annotate &amp; whiteout.
+                  Paste text or screenshots with <span className="font-mono">Ctrl+V</span>, press <span className="font-mono">Ctrl+K</span> for commands, or use the tool rail to annotate &amp; whiteout.
                 </p>
               </div>
             )}
@@ -848,8 +870,17 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
                     <div
                       className="w-full h-full pointer-events-none"
                       style={{
-                        backgroundColor: item.fillColor ?? '#ffffff',
-                        border: (item.strokeWidthMm ?? 0) > 0 ? `${item.strokeWidthMm! * pxPerMm}px solid ${item.strokeColor ?? '#111111'}` : !previewMode ? '1px dashed rgba(0,0,0,0.2)' : 'none',
+                        backgroundColor:
+                          item.fillColor && item.fillColor !== 'transparent'
+                            ? item.fillColor
+                            : 'transparent',
+                        border:
+                          (item.strokeWidthMm ?? 0) > 0
+                            ? `${item.strokeWidthMm! * pxPerMm}px solid ${item.strokeColor ?? '#111111'}`
+                            : !previewMode
+                            ? '1px dashed rgba(0,0,0,0.2)'
+                            : 'none',
+                        borderRadius: item.borderRadiusMm ? `${item.borderRadiusMm * pxPerMm}px` : undefined,
                       }}
                     />
                   )}
@@ -878,35 +909,128 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
                       <textarea
                         autoFocus
                         value={item.text ?? ''}
-                        onChange={(e) => onUpdateItemText(item.id, e.target.value)}
+                        placeholder="Type or paste text…"
+                        onChange={(e) => {
+                          const nextText = e.target.value;
+                          if (onUpdateItemPatch) {
+                            const fitted = estimateTextBoxSizeMm(
+                              nextText,
+                              item.fontSizePt ?? 12,
+                              item.lineHeight ?? 1.25,
+                              item.paddingMm ?? 0,
+                              item.widthMm,
+                              {
+                                family: item.fontFamily,
+                                bold: item.fontWeight === 'bold',
+                                fixedWidthMm: item.widthMm,
+                                minHeightMm: item.heightMm,
+                              }
+                            );
+                            if (fitted.heightMm > item.heightMm + 0.5) {
+                              onUpdateItemPatch(item.id, { text: nextText, heightMm: fitted.heightMm }, false);
+                            } else {
+                              onUpdateItemText(item.id, nextText);
+                            }
+                          } else {
+                            onUpdateItemText(item.id, nextText);
+                          }
+                        }}
                         onBlur={() => { setEditingTextId(null); onCommitHistory(); }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Escape') {
+                            e.stopPropagation();
+                            e.currentTarget.blur();
+                            return;
+                          }
+                          if ((e.ctrlKey || e.metaKey) && onUpdateItemPatch) {
+                            const k = e.key.toLowerCase();
+                            if (k === 'b') {
+                              e.preventDefault();
+                              onUpdateItemPatch(item.id, { fontWeight: item.fontWeight === 'bold' ? 'normal' : 'bold' }, false);
+                            } else if (k === 'i') {
+                              e.preventDefault();
+                              onUpdateItemPatch(item.id, { fontStyle: item.fontStyle === 'italic' ? 'normal' : 'italic' }, false);
+                            } else if (k === 'u') {
+                              e.preventDefault();
+                              onUpdateItemPatch(item.id, { textDecoration: item.textDecoration === 'underline' ? 'none' : 'underline' }, false);
+                            }
+                          }
+                        }}
                         onPointerDown={(e) => e.stopPropagation()}
                         style={{
-                          fontFamily: 'Helvetica, Arial, sans-serif',
+                          fontFamily: getCssFontFamily(item.fontFamily),
                           fontSize: `${(item.fontSizePt ?? 12) * PT_TO_MM * pxPerMm}px`,
                           fontWeight: item.fontWeight === 'bold' ? 700 : 400,
+                          fontStyle: item.fontStyle === 'italic' ? 'italic' : 'normal',
+                          textDecoration: item.textDecoration === 'underline' ? 'underline' : 'none',
                           color: item.color ?? '#111111',
                           textAlign: item.textAlign ?? 'left',
-                          lineHeight: 1.25,
+                          lineHeight: item.lineHeight ?? 1.25,
+                          letterSpacing: item.letterSpacingPt ? `${item.letterSpacingPt * PT_TO_MM * pxPerMm}px` : undefined,
+                          padding: `${(item.paddingMm ?? 0) * pxPerMm}px`,
+                          backgroundColor:
+                            item.fillColor && item.fillColor !== 'transparent'
+                              ? item.fillColor
+                              : 'rgba(245,245,245,0.78)',
+                          border:
+                            (item.strokeWidthMm ?? 0) > 0
+                              ? `${item.strokeWidthMm! * pxPerMm}px solid ${item.strokeColor ?? '#111111'}`
+                              : 'none',
+                          borderRadius: item.borderRadiusMm ? `${item.borderRadiusMm * pxPerMm}px` : undefined,
+                          boxSizing: 'border-box',
                         }}
-                        className="w-full h-full resize-none bg-neutral-100/70 outline-none p-0 m-0 border-0 overflow-hidden"
+                        className="w-full h-full resize-none outline-none m-0 overflow-hidden"
                       />
                     ) : (
-                      <div
-                        style={{
-                          fontFamily: 'Helvetica, Arial, sans-serif',
-                          fontSize: `${(item.fontSizePt ?? 12) * PT_TO_MM * pxPerMm}px`,
-                          fontWeight: item.fontWeight === 'bold' ? 700 : 400,
-                          color: item.color ?? '#111111',
-                          textAlign: item.textAlign ?? 'left',
-                          lineHeight: 1.25,
-                          whiteSpace: 'pre-wrap',
-                          wordBreak: 'break-word',
-                        }}
-                        className="w-full h-full pointer-events-none overflow-hidden"
-                      >
-                        {item.text || 'Double-click to edit'}
-                      </div>
+                      <>
+                        <div
+                          style={{
+                            fontFamily: getCssFontFamily(item.fontFamily),
+                            fontSize: `${(item.fontSizePt ?? 12) * PT_TO_MM * pxPerMm}px`,
+                            fontWeight: item.fontWeight === 'bold' ? 700 : 400,
+                            fontStyle: item.fontStyle === 'italic' ? 'italic' : 'normal',
+                            textDecoration: item.textDecoration === 'underline' ? 'underline' : 'none',
+                            color: item.color ?? '#111111',
+                            textAlign: item.textAlign ?? 'left',
+                            lineHeight: item.lineHeight ?? 1.25,
+                            letterSpacing: item.letterSpacingPt ? `${item.letterSpacingPt * PT_TO_MM * pxPerMm}px` : undefined,
+                            padding: `${(item.paddingMm ?? 0) * pxPerMm}px`,
+                            backgroundColor:
+                              item.fillColor && item.fillColor !== 'transparent'
+                                ? item.fillColor
+                                : 'transparent',
+                            border:
+                              (item.strokeWidthMm ?? 0) > 0
+                                ? `${item.strokeWidthMm! * pxPerMm}px solid ${item.strokeColor ?? '#111111'}`
+                                : 'none',
+                            borderRadius: item.borderRadiusMm ? `${item.borderRadiusMm * pxPerMm}px` : undefined,
+                            boxSizing: 'border-box',
+                            whiteSpace: 'pre-wrap',
+                            wordBreak: 'break-word',
+                          }}
+                          className="w-full h-full pointer-events-none overflow-hidden"
+                        >
+                          {item.text ? (
+                            item.text
+                          ) : !previewMode ? (
+                            <span className="text-neutral-400">Double-click to type…</span>
+                          ) : null}
+                        </div>
+                        {!previewMode && isTextOverflowing(item) && (
+                          <button
+                            type="button"
+                            onPointerDown={(e) => e.stopPropagation()}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onAutoFitTextHeight?.(item.id);
+                            }}
+                            title="Text overflows box — click to Fit Height"
+                            className="absolute -bottom-2.5 right-1 w-4 h-4 rounded-sm bg-[#991b1b] text-white flex items-center justify-center shadow-sm text-[11px] font-bold leading-none cursor-pointer z-30 hover:bg-[#7f1d1d]"
+                          >
+                            +
+                          </button>
+                        )}
+                      </>
                     ))}
 
                   {overlapsUsed && (
@@ -930,6 +1054,51 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
                           <button type="button" onClick={() => onToggleBw(item.id, !item.bwMode)} className={`p-1 rounded hover:bg-white/15 cursor-pointer ${item.bwMode ? 'text-white' : 'text-white/60'}`} title="Toggle Crisp B&W">
                             <Contrast className="w-3 h-3" />
                           </button>
+                        </>
+                      )}
+                      {item.kind === 'text' && onUpdateItemPatch && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => onUpdateItemPatch(item.id, { fontWeight: item.fontWeight === 'bold' ? 'normal' : 'bold' }, true)}
+                            className={`p-1 rounded hover:bg-white/15 cursor-pointer ${item.fontWeight === 'bold' ? 'bg-white/20 text-white' : 'text-white/75'}`}
+                            title="Bold (Ctrl+B)"
+                          >
+                            <Bold className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onUpdateItemPatch(item.id, { fontStyle: item.fontStyle === 'italic' ? 'normal' : 'italic' }, true)}
+                            className={`p-1 rounded hover:bg-white/15 cursor-pointer ${item.fontStyle === 'italic' ? 'bg-white/20 text-white' : 'text-white/75'}`}
+                            title="Italic (Ctrl+I)"
+                          >
+                            <Italic className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onUpdateItemPatch(item.id, { textDecoration: item.textDecoration === 'underline' ? 'none' : 'underline' }, true)}
+                            className={`p-1 rounded hover:bg-white/15 cursor-pointer ${item.textDecoration === 'underline' ? 'bg-white/20 text-white' : 'text-white/75'}`}
+                            title="Underline (Ctrl+U)"
+                          >
+                            <Underline className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onUpdateItemPatch(item.id, { fontSizePt: Math.max(6, (item.fontSizePt ?? 12) - 1) }, true)}
+                            className="p-1 rounded hover:bg-white/15 text-white/80 hover:text-white cursor-pointer"
+                            title="Smaller text"
+                          >
+                            <Minus className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onUpdateItemPatch(item.id, { fontSizePt: Math.min(96, (item.fontSizePt ?? 12) + 1) }, true)}
+                            className="p-1 rounded hover:bg-white/15 text-white/80 hover:text-white cursor-pointer"
+                            title="Larger text"
+                          >
+                            <Plus className="w-3 h-3" />
+                          </button>
+                          <span className="w-px h-3.5 bg-white/15 mx-0.5" />
                         </>
                       )}
                       <button type="button" onClick={() => onRotateItem(item.id, 90)} className="p-1 rounded hover:bg-white/15 text-white/80 hover:text-white cursor-pointer" title="Rotate 90° (R)">

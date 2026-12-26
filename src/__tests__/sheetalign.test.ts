@@ -27,6 +27,18 @@ import {
 } from '../lib/layout';
 import { BUILT_IN_PRESETS } from '../lib/presets';
 import { exportSheetsToPdf } from '../lib/exportPdf';
+import {
+  estimateTextBoxSizeMm,
+  isTextOverflowing,
+  isWinAnsiSafe,
+  parseHtmlToPlainText,
+  sanitizeWinAnsi,
+  toggleListPrefix,
+  wrapTextLines,
+} from '../lib/text';
+import { createCalibrationSheetItems } from '../lib/calibration';
+import { buildMailMergePages, parseCsvRows } from '../lib/mailMerge';
+import { exportPdfSourcesBase64, getPdfSourceBytes, importPdfSourcesBase64, registerPdfSourceBytes } from '../lib/pdfCache';
 import { GuideSettings, SheetConfig, SheetItem } from '../types';
 
 const A4: SheetConfig = {
@@ -251,6 +263,148 @@ describe('v4 PDF Editor Vector Export', () => {
     const parsed = await PDFDocument.load(bytes);
     expect(parsed.getPageCount()).toBe(1);
     expect(bytes.length).toBeGreaterThan(800);
+  });
+
+  it('wraps text lines accurately and exports Word-like styled text boxes to vector PDF', async () => {
+    const wrapped = wrapTextLines(
+      'Line one wraps nicely here\nSecond\nSupercalifragilistic',
+      12,
+      (s) => s.length
+    );
+    expect(wrapped).toEqual(['Line one', 'wraps nicely', 'here', 'Second', 'Supercalifra', 'gilistic']);
+
+    const shortBox = estimateTextBoxSizeMm('Hello', 11, 1.35, 1.5, 140);
+    const longBox = estimateTextBoxSizeMm(
+      'This is a long copied paragraph from Word that should wrap cleanly onto multiple lines.\n\nSecond paragraph here.',
+      11,
+      1.35,
+      1.5,
+      120
+    );
+    expect(longBox.heightMm).toBeGreaterThan(shortBox.heightMm);
+    const fixed = estimateTextBoxSizeMm('Word one two three four five six seven eight', 12, 1.4, 2, 100, {
+      fixedWidthMm: 42,
+    });
+    expect(fixed.widthMm).toBe(42);
+    expect(fixed.heightMm).toBeGreaterThan(18);
+
+    const textItems: SheetItem[] = [
+      makeItem({
+        id: 'tx_serif',
+        text: 'Invoice Note: Handle with extreme care and keep upright during transit.',
+        fontFamily: 'serif',
+        fontSizePt: 11,
+        fontWeight: 'bold',
+        fontStyle: 'italic',
+        textDecoration: 'underline',
+        lineHeight: 1.4,
+        paddingMm: 2,
+        fillColor: '#ffffff',
+        strokeColor: '#111111',
+        strokeWidthMm: 0.4,
+        widthMm: 80,
+        heightMm: 35,
+      }),
+      makeItem({
+        id: 'tx_mono',
+        text: 'AWB: 19041997753270\nORDER: 402-8810859',
+        fontFamily: 'mono',
+        fontSizePt: 10,
+        textAlign: 'right',
+        xMm: 100,
+        widthMm: 75,
+        heightMm: 20,
+      }),
+    ];
+
+    const bytes = await exportSheetsToPdf(
+      A4,
+      [{ id: 'p1', name: 'Sheet 1', items: textItems, usedZones: [] }],
+      GUIDES
+    );
+    const parsed = await PDFDocument.load(bytes);
+    expect(parsed.getPageCount()).toBe(1);
+    expect(bytes.length).toBeGreaterThan(900);
+  });
+
+  it('guards non-WinAnsi Unicode text (₹ / symbols) so PDF export never throws', async () => {
+    expect(isWinAnsiSafe('Invoice Total: $120 — Paid')).toBe(true);
+    expect(isWinAnsiSafe('Total: ₹1,499 ✓')).toBe(false);
+    expect(sanitizeWinAnsi('Total: ₹1,499 ✓ → Done')).toBe('Total: Rs.1,499 v -> Done');
+
+    const bytes = await exportSheetsToPdf(
+      A4,
+      [
+        {
+          id: 'p1',
+          name: 'Sheet 1',
+          usedZones: [],
+          items: [
+            makeItem({
+              id: 'uni',
+              text: 'Order Total: ₹1,499.00 ✓\nJustified line wraps cleanly across the entire box width here.',
+              textAlign: 'justify',
+              borderRadiusMm: 2,
+              strokeWidthMm: 0.3,
+              fillColor: '#ffffff',
+              widthMm: 90,
+              heightMm: 30,
+            }),
+          ],
+        },
+      ],
+      GUIDES
+    );
+    const parsed = await PDFDocument.load(bytes);
+    expect(parsed.getPageCount()).toBe(1);
+  });
+
+  it('detects text overflow, toggles lists, parses Word/Excel HTML paste, calibration & mail merge', async () => {
+    expect(isTextOverflowing(makeItem({ text: 'Short', widthMm: 60, heightMm: 20 }))).toBe(false);
+    expect(
+      isTextOverflowing(
+        makeItem({
+          text: 'Line 1\nLine 2\nLine 3\nLine 4\nLine 5\nLine 6\nLine 7\nLine 8',
+          fontSizePt: 12,
+          widthMm: 60,
+          heightMm: 10,
+        })
+      )
+    ).toBe(true);
+
+    expect(toggleListPrefix('Alpha\nBeta', 'bullet')).toBe('• Alpha\n• Beta');
+    expect(toggleListPrefix('• Alpha\n• Beta', 'bullet')).toBe('Alpha\nBeta');
+    expect(toggleListPrefix('Alpha\nBeta', 'number')).toBe('1. Alpha\n2. Beta');
+
+    const html = '<ul><li>Item A</li><li>Item B</li></ul><table><tr><td>Qty</td><td>Price</td></tr></table>';
+    const parsedHtml = parseHtmlToPlainText(html);
+    expect(parsedHtml.text).toContain('• Item A');
+    expect(parsedHtml.text).toContain('• Item B');
+    expect(parsedHtml.text).toContain('Qty\tPrice');
+
+    const cal = createCalibrationSheetItems(A4);
+    expect(cal.length).toBeGreaterThan(8);
+    const calBytes = await exportSheetsToPdf(A4, [{ id: 'c1', name: 'Calibration', items: cal, usedZones: [] }], GUIDES);
+    expect((await PDFDocument.load(calBytes)).getPageCount()).toBe(1);
+
+    const rows = parseCsvRows('Name\tCity\nAarav\tBengaluru\nMeera\tKolkata\nRohan\tJaipur');
+    expect(rows).toHaveLength(4);
+    const mergePages = buildMailMergePages({
+      headers: rows[0],
+      rows: rows.slice(1),
+      template: '{Name} - {City}',
+      sheet: A4,
+      gridCount: 2,
+    });
+    expect(mergePages).toHaveLength(2);
+    expect(mergePages[0].items[0].text).toBe('Aarav - Bengaluru');
+
+    // PDF source base64 round-trip for .json vector persistence
+    registerPdfSourceBytes('rt_key', new Uint8Array([37, 80, 68, 70]));
+    const exported = exportPdfSourcesBase64(['rt_key']);
+    expect(exported?.rt_key).toBeTruthy();
+    importPdfSourcesBase64({ rt_key2: exported!.rt_key });
+    expect(Array.from(getPdfSourceBytes('rt_key2') ?? [])).toEqual([37, 80, 68, 70]);
   });
 });
 

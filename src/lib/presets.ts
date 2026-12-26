@@ -1,8 +1,9 @@
-import { AppSettings, SavedAsset, SheetPresetTemplate } from '../types';
+import { AppSettings, SavedAsset, SavedSnippet, SheetPresetTemplate } from '../types';
 
 export const PRESETS_STORAGE_KEY = 'sheetalign_presets_v1';
 export const SETTINGS_STORAGE_KEY = 'sheetalign_settings_v1';
 export const SAVED_ASSETS_KEY = 'sheetalign_saved_assets_v1';
+export const SAVED_SNIPPETS_KEY = 'sheetalign_saved_snippets_v1';
 export const AUTOSAVE_KEY = 'sheetalign_autosave_v1';
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
@@ -179,6 +180,25 @@ export function loadSavedAssets(): SavedAsset[] {
 export function persistSavedAssets(assets: SavedAsset[]): void {
   try {
     localStorage.setItem(SAVED_ASSETS_KEY, JSON.stringify(assets));
+  } catch {
+    // Ignore quota errors
+  }
+}
+
+export function loadSavedSnippets(): SavedSnippet[] {
+  try {
+    const raw = localStorage.getItem(SAVED_SNIPPETS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function persistSavedSnippets(snippets: SavedSnippet[]): void {
+  try {
+    localStorage.setItem(SAVED_SNIPPETS_KEY, JSON.stringify(snippets));
   } catch {
     // Ignore quota errors
   }

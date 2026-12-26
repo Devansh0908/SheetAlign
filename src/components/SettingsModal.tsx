@@ -8,6 +8,7 @@ interface SettingsModalProps {
   settings: AppSettings;
   sheetsSaved: number;
   onChange: (patch: Partial<AppSettings>) => void;
+  onGenerateCalibrationSheet: () => void;
   onClose: () => void;
 }
 
@@ -16,6 +17,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   settings,
   sheetsSaved,
   onChange,
+  onGenerateCalibrationSheet,
   onClose,
 }) => {
   if (!open) return null;
@@ -93,6 +95,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 onChange={(v) => onChange({ printerOffsetYMm: v })}
               />
             </div>
+            <button
+              type="button"
+              onClick={() => {
+                onGenerateCalibrationSheet();
+                onClose();
+              }}
+              className="sa-btn w-full h-7.5 text-[11px] font-medium"
+            >
+              Generate 100 mm Calibration Test Sheet
+            </button>
           </section>
 
           {/* Screen 1:1 DPI Calibration */}

@@ -43,7 +43,7 @@ export const HelpModal: React.FC<HelpModalProps> = ({ open, onClose }) => {
             <ol className="space-y-2 text-[var(--text-secondary)]">
               <li className="flex gap-2.5">
                 <span className="w-5 h-5 rounded-full sa-subtle border text-[10px] font-semibold text-[var(--text-primary)] flex items-center justify-center shrink-0">1</span>
-                <span>Drop PDFs or images (or press <kbd className="font-mono text-[10px] px-1 rounded sa-subtle border">Ctrl+V</kbd> to paste). Excess blank borders are automatically trimmed.</span>
+                <span>Drop PDFs or images, or press <kbd className="font-mono text-[10px] px-1 rounded sa-subtle border">Ctrl+V</kbd> to paste text/screenshots straight onto the sheet.</span>
               </li>
               <li className="flex gap-2.5">
                 <span className="w-5 h-5 rounded-full sa-subtle border text-[10px] font-semibold text-[var(--text-primary)] flex items-center justify-center shrink-0">2</span>

@@ -10,6 +10,7 @@ import {
   Orientation,
   PaperPresetId,
   SavedAsset,
+  SavedSnippet,
   Selection,
   SheetConfig,
   SheetItem,
@@ -44,16 +45,21 @@ import {
   snapItemToTarget,
 } from './lib/layout';
 import {
-  AUTOSAVE_KEY,
   BUILT_IN_PRESETS,
   loadAppSettings,
   loadCustomPresets,
   loadSavedAssets,
+  loadSavedSnippets,
   persistSavedAssets,
+  persistSavedSnippets,
   saveAppSettings,
   saveCustomPresets,
 } from './lib/presets';
 import { generateBarcodeMediaAsset, generateQrMediaAsset, STAMP_OPTIONS } from './lib/generators';
+import { estimateTextBoxSizeMm, parseHtmlToPlainText } from './lib/text';
+import { loadAutosave, saveAutosave } from './lib/autosave';
+import { createCalibrationSheetItems } from './lib/calibration';
+import { exportPdfSourcesBase64, importPdfSourcesBase64 } from './lib/pdfCache';
 import { exportSheetsToPdf, triggerJsonDownload, triggerPdfDownload } from './lib/exportPdf';
 import { exportPageToImage, triggerBlobDownload } from './lib/exportImage';
 import { TopBar } from './components/TopBar';
@@ -67,6 +73,7 @@ import { HelpModal } from './components/HelpModal';
 import { PdfImportModal, PdfPlacementMode, PendingPdfImport } from './components/PdfImportModal';
 import { PrintModal } from './components/PrintModal';
 import { CodeGeneratorModal } from './components/CodeGeneratorModal';
+import { MailMergeModal } from './components/MailMergeModal';
 import { CommandItem, CommandPalette } from './components/CommandPalette';
 import { ContextMenu, ContextMenuState } from './components/ContextMenu';
 import { SettingsModal } from './components/SettingsModal';
@@ -137,6 +144,7 @@ export function App() {
   const [helpOpen, setHelpOpen] = useState(false);
   const [printOpen, setPrintOpen] = useState(false);
   const [codeModalOpen, setCodeModalOpen] = useState(false);
+  const [mailMergeOpen, setMailMergeOpen] = useState(false);
   const [commandOpen, setCommandOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -148,10 +156,12 @@ export function App() {
   const [virtualPrinterStatus, setVirtualPrinterStatus] = useState<VirtualPrinterStatus | null>(null);
   const [customPresets, setCustomPresets] = useState<SheetPresetTemplate[]>(() => loadCustomPresets());
   const [savedAssets, setSavedAssets] = useState<SavedAsset[]>(() => loadSavedAssets());
+  const [savedSnippets, setSavedSnippets] = useState<SavedSnippet[]>(() => loadSavedSnippets());
   const [jobHistory, setJobHistory] = useState<JobHistoryEntry[]>([]);
   const [pendingPdf, setPendingPdf] = useState<PendingPdfImport | null>(null);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [showOnboarding, setShowOnboarding] = useState(!initialSettings.onboardingDone);
+  const [autoEditItemId, setAutoEditItemId] = useState<string | null>(null);
 
   const [history, setHistory] = useState<HistorySnapshot[]>([
     { pages: [initialPage], activePageId: initialPage.id },
@@ -195,16 +205,11 @@ export function App() {
     saveAppSettings(settings);
   }, [settings]);
 
-  // Auto-save recovery (only light layouts that fit inside localStorage quota)
+  // Auto-save recovery via IndexedDB (supports large PDF/image layouts without 3.5 MB cap)
   useEffect(() => {
     if (!settings.autoSave) return;
     const t = window.setTimeout(() => {
-      try {
-        const serialized = JSON.stringify({ sheet, guides, pages });
-        if (serialized.length < 3_500_000) {
-          localStorage.setItem(AUTOSAVE_KEY, serialized);
-        }
-      } catch { /* quota exceeded */ }
+      void saveAutosave({ sheet, guides, pages, savedAt: new Date().toISOString() });
     }, 1200);
     return () => window.clearTimeout(t);
   }, [guides, pages, settings.autoSave, sheet]);
@@ -212,10 +217,9 @@ export function App() {
   // Restore last auto-saved layout if available (once on launch)
   useEffect(() => {
     if (!initialSettings.autoSave) return;
-    try {
-      const raw = localStorage.getItem(AUTOSAVE_KEY);
-      if (!raw) return;
-      const parsed = JSON.parse(raw) as { sheet?: SheetConfig; guides?: GuideSettings; pages?: SheetPage[] };
+    let cancelled = false;
+    void loadAutosave().then((parsed) => {
+      if (cancelled || !parsed) return;
       if (Array.isArray(parsed.pages) && parsed.pages.length > 0 && parsed.pages.some((p) => p.items.length > 0 || p.usedZones.length > 0)) {
         if (parsed.sheet) setSheet({ ...DEFAULT_SHEET, ...parsed.sheet });
         if (parsed.guides) setGuides({ ...DEFAULT_GUIDES, ...parsed.guides });
@@ -224,7 +228,8 @@ export function App() {
         setHistory([{ pages: parsed.pages, activePageId: parsed.pages[0].id }]);
         setHistoryIdx(0);
       }
-    } catch { /* ignore corrupt autosave */ }
+    });
+    return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -432,6 +437,71 @@ export function App() {
     [guides.autoTrimOnUpload, pushHistory, pushJobHistory, sheet, toast, updateActivePage]
   );
 
+  const handleAddEditorItem = useCallback(
+    (item: SheetItem) => {
+      updateActivePage((p) => ({ ...p, items: [...p.items, item] }), true);
+      setSelection({ type: 'item', id: item.id, ids: [item.id] });
+    },
+    [updateActivePage]
+  );
+
+  const handleAddText = useCallback(() => {
+    const id = uid('text');
+    const pos = findBestInitialPlacement(80, 18, activePage.items, activePage.usedZones, sheet);
+    handleAddEditorItem({
+      id,
+      kind: 'text',
+      name: 'Text Note',
+      xMm: pos.xMm,
+      yMm: pos.yMm,
+      widthMm: 80,
+      heightMm: 18,
+      rotation: 0,
+      lockAspect: false,
+      opacity: 1,
+      text: '',
+      fontFamily: 'sans',
+      fontSizePt: 11,
+      fontWeight: 'normal',
+      fontStyle: 'normal',
+      textDecoration: 'none',
+      lineHeight: 1.35,
+      paddingMm: 1.5,
+      color: '#111111',
+      textAlign: 'left',
+    });
+    setActiveTool('select');
+    setPreviewMode(false);
+    setAutoEditItemId(id);
+  }, [activePage.items, activePage.usedZones, handleAddEditorItem, sheet]);
+
+  const handleAutoFitTextHeight = useCallback(
+    (id: string) => {
+      updateActivePage((p) => {
+        const target = p.items.find((it) => it.id === id && it.kind === 'text');
+        if (!target) return p;
+        const fitted = estimateTextBoxSizeMm(
+          target.text ?? '',
+          target.fontSizePt ?? 12,
+          target.lineHeight ?? 1.25,
+          target.paddingMm ?? 0,
+          target.widthMm,
+          {
+            family: target.fontFamily,
+            bold: target.fontWeight === 'bold',
+            fixedWidthMm: target.widthMm,
+            minHeightMm: 8,
+          }
+        );
+        return {
+          ...p,
+          items: p.items.map((it) => (it.id === id ? { ...it, heightMm: fitted.heightMm } : it)),
+        };
+      }, true);
+    },
+    [updateActivePage]
+  );
+
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -443,28 +513,73 @@ export function App() {
           if (f) files.push(new File([f], `Pasted Image ${new Date().toLocaleTimeString()}`, { type: f.type }));
         }
       }
-      if (files.length > 0) { e.preventDefault(); void handleUploadFiles(files); }
+      if (files.length > 0) {
+        e.preventDefault();
+        void handleUploadFiles(files);
+        return;
+      }
+
+      const html = e.clipboardData?.getData('text/html') ?? '';
+      const plainRaw = e.clipboardData?.getData('text/plain') ?? '';
+      let pasteText = plainRaw.replace(/\r\n/g, '\n');
+      let pasteWeight: 'normal' | 'bold' = 'normal';
+      let pasteStyle: 'normal' | 'italic' = 'normal';
+      let pasteFamily: 'sans' | 'serif' | 'mono' = 'sans';
+      if (html && /<(li|ul|ol|tr|td|th|table|h[1-6]|strong|b|em|i|code|pre|br|p)\b/i.test(html)) {
+        const parsed = parseHtmlToPlainText(html);
+        if (parsed.text.trim().length > 0) {
+          pasteText = parsed.text;
+          pasteWeight = parsed.fontWeight ?? 'normal';
+          pasteStyle = parsed.fontStyle ?? 'normal';
+          pasteFamily = parsed.fontFamily ?? 'sans';
+        }
+      }
+
+      const trimmed = pasteText.trim();
+      if (trimmed.length > 0) {
+        e.preventDefault();
+        const maxW = Math.max(40, sheet.widthMm - sheet.marginMm * 2);
+        const sized = estimateTextBoxSizeMm(pasteText, 11, 1.35, 1.5, Math.min(165, maxW), {
+          family: pasteFamily,
+          bold: pasteWeight === 'bold',
+          minWidthMm: 45,
+          minHeightMm: 12,
+        });
+        const maxH = Math.max(20, sheet.heightMm - sheet.marginMm * 2);
+        const wMm = Math.min(maxW, sized.widthMm);
+        const hMm = Math.min(maxH, sized.heightMm);
+        const pos = findBestInitialPlacement(wMm, hMm, activePage.items, activePage.usedZones, sheet);
+        const label = trimmed.replace(/\s+/g, ' ').slice(0, 22);
+        handleAddEditorItem({
+          id: uid('text'),
+          kind: 'text',
+          name: label.length < trimmed.length ? `${label}…` : label,
+          xMm: pos.xMm,
+          yMm: pos.yMm,
+          widthMm: wMm,
+          heightMm: hMm,
+          rotation: 0,
+          lockAspect: false,
+          opacity: 1,
+          text: pasteText,
+          fontFamily: pasteFamily,
+          fontSizePt: 11,
+          fontWeight: pasteWeight,
+          fontStyle: pasteStyle,
+          textDecoration: 'none',
+          lineHeight: 1.35,
+          paddingMm: 1.5,
+          color: '#111111',
+          textAlign: 'left',
+        });
+        setActiveTool('select');
+        setPreviewMode(false);
+        toast(html ? 'Pasted formatted text onto sheet' : 'Pasted text onto sheet — double-click to edit');
+      }
     };
     window.addEventListener('paste', onPaste);
     return () => window.removeEventListener('paste', onPaste);
-  }, [handleUploadFiles]);
-
-  const handleAddEditorItem = useCallback(
-    (item: SheetItem) => {
-      updateActivePage((p) => ({ ...p, items: [...p.items, item] }), true);
-      setSelection({ type: 'item', id: item.id, ids: [item.id] });
-    },
-    [updateActivePage]
-  );
-
-  const handleAddText = useCallback(() => {
-    const pos = findBestInitialPlacement(65, 16, activePage.items, activePage.usedZones, sheet);
-    handleAddEditorItem({
-      id: uid('text'), kind: 'text', name: 'Text Note',
-      xMm: pos.xMm, yMm: pos.yMm, widthMm: 65, heightMm: 16, rotation: 0, lockAspect: false, opacity: 1,
-      text: 'Fragile — Handle with care', fontSizePt: 12, fontWeight: 'bold', color: '#111111', textAlign: 'left',
-    });
-  }, [activePage.items, activePage.usedZones, handleAddEditorItem, sheet]);
+  }, [activePage.items, activePage.usedZones, handleAddEditorItem, handleUploadFiles, sheet, toast]);
 
   const handleAddStamp = useCallback(
     (kind: StampKind) => {
@@ -923,22 +1038,120 @@ export function App() {
   }, [activePage, guides, settings, sheet, toast]);
 
   const handleSaveProject = useCallback(() => {
-    const payload: LayoutProjectFile = { format: 'sheetalign-layout', version: 4, savedAt: new Date().toISOString(), sheet, guides, pages: pagesRef.current };
+    const pdfKeys = pagesRef.current.flatMap((p) => p.items.map((it) => it.media?.pdfKey).filter((k): k is string => Boolean(k)));
+    const embeddedPdfs = exportPdfSourcesBase64(pdfKeys);
+    const payload: LayoutProjectFile = {
+      format: 'sheetalign-layout',
+      version: 4,
+      savedAt: new Date().toISOString(),
+      sheet,
+      guides,
+      pages: pagesRef.current,
+      embeddedPdfs,
+    };
     triggerJsonDownload(payload, `sheetalign-layout-${new Date().toISOString().slice(0, 10)}.json`);
-    toast('Layout template saved');
+    toast(embeddedPdfs ? 'Layout saved (vector PDFs embedded)' : 'Layout template saved');
   }, [guides, sheet, toast]);
 
   const handleLoadProject = useCallback(async (file: File) => {
     try {
       const data = JSON.parse(await file.text()) as Partial<LayoutProjectFile>;
       if (data.format !== 'sheetalign-layout' || !Array.isArray(data.pages) || data.pages.length === 0) { toast('Invalid layout file.', 'error'); return; }
+      importPdfSourcesBase64(data.embeddedPdfs);
       if (data.sheet) setSheet({ ...DEFAULT_SHEET, ...data.sheet });
       if (data.guides) setGuides({ ...DEFAULT_GUIDES, ...data.guides });
       setPages(data.pages); setActivePageId(data.pages[0].id); setSelection(null); pushHistory(data.pages, data.pages[0].id);
-      toast(`Loaded ${data.pages.length} sheet(s)`);
+      toast(`Loaded ${data.pages.length} sheet(s)${data.embeddedPdfs ? ' with vector PDFs' : ''}`);
     } catch {
       toast('Could not open layout file.', 'error');
     }
+  }, [pushHistory, toast]);
+
+  const handleSaveSnippet = useCallback((item: SheetItem) => {
+    const text = (item.text ?? '').trim();
+    if (!text) return;
+    const name = text.replace(/\s+/g, ' ').slice(0, 26);
+    const sn: SavedSnippet = {
+      id: uid('snip'),
+      name: name.length < text.length ? `${name}…` : name,
+      text: item.text ?? text,
+      fontFamily: item.fontFamily,
+      fontSizePt: item.fontSizePt,
+      fontWeight: item.fontWeight,
+      paddingMm: item.paddingMm,
+      fillColor: item.fillColor,
+    };
+    setSavedSnippets((prev) => {
+      const next = [sn, ...prev].slice(0, 20);
+      persistSavedSnippets(next);
+      return next;
+    });
+    toast(`Saved snippet "${sn.name}"`);
+  }, [toast]);
+
+  const handlePlaceSnippet = useCallback((sn: SavedSnippet) => {
+    const maxW = Math.max(40, sheet.widthMm - sheet.marginMm * 2);
+    const sized = estimateTextBoxSizeMm(sn.text, sn.fontSizePt ?? 11, 1.35, sn.paddingMm ?? 1.5, Math.min(140, maxW), {
+      family: sn.fontFamily,
+      bold: sn.fontWeight === 'bold',
+      minWidthMm: 45,
+      minHeightMm: 12,
+    });
+    const pos = findBestInitialPlacement(sized.widthMm, sized.heightMm, activePage.items, activePage.usedZones, sheet);
+    handleAddEditorItem({
+      id: uid('text'),
+      kind: 'text',
+      name: sn.name,
+      xMm: pos.xMm,
+      yMm: pos.yMm,
+      widthMm: sized.widthMm,
+      heightMm: sized.heightMm,
+      rotation: 0,
+      lockAspect: false,
+      opacity: 1,
+      text: sn.text,
+      fontFamily: sn.fontFamily ?? 'sans',
+      fontSizePt: sn.fontSizePt ?? 11,
+      fontWeight: sn.fontWeight ?? 'normal',
+      lineHeight: 1.35,
+      paddingMm: sn.paddingMm ?? 1.5,
+      fillColor: sn.fillColor,
+      color: '#111111',
+      textAlign: 'left',
+    });
+  }, [activePage.items, activePage.usedZones, handleAddEditorItem, sheet]);
+
+  const handleDeleteSnippet = useCallback((id: string) => {
+    setSavedSnippets((prev) => {
+      const next = prev.filter((s) => s.id !== id);
+      persistSavedSnippets(next);
+      return next;
+    });
+  }, []);
+
+  const handleGenerateCalibrationSheet = useCallback(() => {
+    const calPage: SheetPage = {
+      id: uid('page'),
+      name: 'Calibration',
+      items: createCalibrationSheetItems(sheet),
+      usedZones: [],
+    };
+    const nextPages = [...pagesRef.current, calPage];
+    setPages(nextPages);
+    setActivePageId(calPage.id);
+    setSelection(null);
+    pushHistory(nextPages, calPage.id);
+    toast('Calibration sheet added — print at 100% and measure with a ruler');
+  }, [pushHistory, sheet, toast]);
+
+  const handleGenerateMailMerge = useCallback((newPages: SheetPage[]) => {
+    if (newPages.length === 0) return;
+    const nextPages = [...pagesRef.current, ...newPages];
+    setPages(nextPages);
+    setActivePageId(newPages[0].id);
+    setSelection(null);
+    pushHistory(nextPages, newPages[0].id);
+    toast(`Generated ${newPages.length} label sheet${newPages.length === 1 ? '' : 's'}`);
   }, [pushHistory, toast]);
 
   const handleNativePrint = useCallback((opts: { printerName: string; copies: number; scalePct: number; grayscale: boolean; pageRanges: string }) => {
@@ -1049,6 +1262,8 @@ export function App() {
     { id: 'pen', label: 'Freehand Pen Tool', group: 'PDF Editor', shortcut: 'P', run: () => setActiveTool('pen') },
     { id: 'highlight', label: 'Highlighter Tool', group: 'PDF Editor', shortcut: 'H', run: () => setActiveTool('highlighter') },
     { id: 'qr', label: 'Insert QR Code / Barcode', group: 'PDF Editor', shortcut: 'Q', run: () => setCodeModalOpen(true) },
+    { id: 'mail-merge', label: 'Bulk Labels from CSV / Excel (Mail Merge)', group: 'PDF Editor', run: () => setMailMergeOpen(true) },
+    { id: 'calibration', label: 'Generate 100 mm Calibration Test Sheet', group: 'Paper', run: handleGenerateCalibrationSheet },
     { id: 'text', label: 'Add Text Note', group: 'PDF Editor', shortcut: 'T', run: handleAddText },
     { id: 'stamp-paid', label: 'Stamp: PAID', group: 'Stamps', run: () => handleAddStamp('PAID') },
     { id: 'stamp-fragile', label: 'Stamp: FRAGILE', group: 'Stamps', run: () => handleAddStamp('FRAGILE') },
@@ -1061,7 +1276,7 @@ export function App() {
     { id: 'settings', label: 'Open Studio Settings (Calibration, Units, Watermark)', group: 'System', run: () => setSettingsOpen(true) },
     { id: 'history', label: 'Open Recent Jobs History', group: 'System', run: () => setHistoryOpen(true) },
     { id: 'help', label: 'Open Quick Guide & Shortcuts', group: 'System', shortcut: '?', run: () => setHelpOpen(true) },
-  ], [handleAddStamp, handleAddText, handleAddUsedPreset, handleApplyGrid, handleAutoPack, handleExportImage, handleExportPdf, theme, totalItems]);
+  ], [handleAddStamp, handleAddText, handleAddUsedPreset, handleApplyGrid, handleAutoPack, handleExportImage, handleExportPdf, handleGenerateCalibrationSheet, theme, totalItems]);
 
   const selectedItem = selection?.type === 'item' && selectedIds.length === 1 ? items.find((it) => it.id === selectedIds[0]) ?? null : null;
   const selectedZone = selection?.type === 'zone' ? usedZones.find((z) => z.id === selection.id) ?? null : null;
@@ -1106,13 +1321,17 @@ export function App() {
         <ToolRail
           activeTool={activeTool}
           savedAssets={savedAssets}
+          savedSnippets={savedSnippets}
           onSelectTool={(t) => { setActiveTool(t); setPreviewMode(false); }}
           onAddText={handleAddText}
           onAddStamp={handleAddStamp}
           onOpenCodeModal={() => setCodeModalOpen(true)}
+          onOpenMailMerge={() => setMailMergeOpen(true)}
           onPlaceSavedAsset={handlePlaceSavedAsset}
           onUploadSavedAsset={handleUploadSavedAsset}
           onDeleteSavedAsset={handleDeleteSavedAsset}
+          onPlaceSnippet={handlePlaceSnippet}
+          onDeleteSnippet={handleDeleteSnippet}
         />
 
         {leftOpen && (
@@ -1170,6 +1389,10 @@ export function App() {
           onAddEditorItem={handleAddEditorItem}
           onExitTool={() => setActiveTool('select')}
           onUpdateItemText={(id, text) => handleUpdateItem(id, { text }, false)}
+          onUpdateItemPatch={handleUpdateItem}
+          onAutoFitTextHeight={handleAutoFitTextHeight}
+          autoEditItemId={autoEditItemId}
+          onAutoEditConsumed={() => setAutoEditItemId(null)}
           onToggleTrim={handleToggleAutoTrim}
           onToggleBw={(id, en) => handleToggleBwMode(id, en)}
           onRotateItem={handleRotateItem}
@@ -1213,6 +1436,8 @@ export function App() {
             onGroupToggleLock={handleGroupToggleLock}
             onUpdateZone={handleUpdateZone}
             onDeleteZone={handleDeleteZone}
+            onAutoFitTextHeight={handleAutoFitTextHeight}
+            onSaveSnippet={handleSaveSnippet}
           />
         )}
       </div>
@@ -1266,7 +1491,8 @@ export function App() {
 
       <CommandPalette open={commandOpen} commands={commands} onClose={() => setCommandOpen(false)} />
       <CodeGeneratorModal open={codeModalOpen} onClose={() => setCodeModalOpen(false)} onInsert={handleInsertCode} />
-      <SettingsModal open={settingsOpen} settings={settings} sheetsSaved={sheetsSaved} onChange={(patch) => setSettings((s) => ({ ...s, ...patch }))} onClose={() => setSettingsOpen(false)} />
+      <MailMergeModal open={mailMergeOpen} sheet={sheet} nextSheetNumber={pages.length + 1} onGenerate={handleGenerateMailMerge} onClose={() => setMailMergeOpen(false)} />
+      <SettingsModal open={settingsOpen} settings={settings} sheetsSaved={sheetsSaved} onChange={(patch) => setSettings((s) => ({ ...s, ...patch }))} onGenerateCalibrationSheet={handleGenerateCalibrationSheet} onClose={() => setSettingsOpen(false)} />
       <JobHistoryDrawer open={historyOpen} jobs={jobHistory} onClose={() => setHistoryOpen(false)} onClear={() => setJobHistory([])} />
       <HelpModal open={helpOpen} onClose={() => setHelpOpen(false)} />
 
